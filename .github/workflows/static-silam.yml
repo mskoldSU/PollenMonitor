@@ -27,14 +27,60 @@ jobs:
           mkdir -p _site/forecast
           cp index.html source-mask*.json _site/
           cp -r data _site/
-          python -u scripts/export_silam.py --region regional --work "$RUNNER_TEMP/silam" --dest _site/forecast/regional
-          python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe
+          python -u scripts/export_silam.py --region regional --work "$RUNNER_TEMP/silam" --dest _site/forecast/regional --weather-dest _weather
+          python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe --weather-dest _weather
           du -sh _site _site/forecast/*
           test "$(du -sb _site | cut -f1)" -lt 950000000
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
           retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daily-weather
+          path: _weather/*.nc
+          if-no-files-found: error
+          retention-days: 7
+  archive:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: daily-weather
+          path: _weather
+      - name: Retain daily weather in monthly releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(_weather/*.nc)
+          test "${#files[@]}" -eq 2
+          for file in "${files[@]}"; do
+            name="$(basename "$file")"
+            [[ "$name" =~ ^(regional|europe)-([0-9]{4}-[0-9]{2})-([0-9]{2})\.nc$ ]]
+            month="${BASH_REMATCH[2]}"
+            tag="weather-$month"
+            date="${month}-${BASH_REMATCH[3]}"
+            if [[ "$date" != "$(date -u +%F)" ]]; then
+              echo "::warning::Latest available model run for $name is not today's UTC run"
+            fi
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              gh release create "$tag" --target "$GITHUB_SHA" --title "SILAM weather $month" --notes "Daily first-24-hour SILAM forecast meteorological summaries; not observations. One immutable NetCDF asset per region and run date." --latest=false
+            fi
+            assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+            if grep -Fxq "$name" <<< "$assets"; then
+              echo "Already archived: $name"
+            else
+              gh release upload "$tag" "$file"
+              echo "Archived: $name ($(stat -c%s "$file") bytes)"
+            fi
+          done
   deploy:
     needs: build
     runs-on: ubuntu-latest
