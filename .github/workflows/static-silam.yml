@@ -21,14 +21,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install netCDF4 numpy
+      - run: pip install netCDF4 numpy scipy
       - name: Build website and forecast tiles
         run: |
           mkdir -p _site/forecast
           cp index.html source-mask*.json _site/
           cp -r data _site/
-          python -u scripts/export_silam.py --region regional --work "$RUNNER_TEMP/silam" --dest _site/forecast/regional --weather-dest _weather
-          python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe
+          python -u scripts/export_silam.py --region regional --work "$RUNNER_TEMP/silam" --dest _site/forecast/regional --weather-dest _weather --forecast-weather-dest _weather_forecast
+          python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe --forecast-weather-dest _weather_forecast
+          python -u scripts/merge_weather_forecast.py --root _weather_forecast --dest _weather_forecast/combined.nc
           du -sh _site _site/forecast/*
           test "$(du -sb _site | cut -f1)" -lt 950000000
       - uses: actions/upload-pages-artifact@v3
@@ -39,6 +40,14 @@ jobs:
         with:
           name: daily-weather
           path: _weather/*.nc
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: regional-weather-forecast
+          path: |
+            _weather_forecast/combined.nc
+            _weather_forecast/combined.json
           if-no-files-found: error
           retention-days: 7
   archive:
