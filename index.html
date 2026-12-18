@@ -55,8 +55,16 @@ async function staticRows(key,taxon,p,signal){
   if(m.format!=='silam-f32-gzip-v1'||m.region!==key||!m.taxa.includes(taxon)||m.variables.join(',')!=='cnc_,heatsum_,poll_left_'||!m.times.length)throw Error('Unexpected snapshot format');
   manifestCache.set(key,m);
  }
- if(Math.abs(m.projection.pole-grid.pole)>1e-6||Math.abs(m.projection.centralLon-grid.centralLon)>1e-6)throw Error('Snapshot projection mismatch');
- const [x,y]=rotate(p.lat,p.lng),col=Math.round((x-m.x0)/m.dx),row=Math.round((y-m.y0)/m.dy);
+ // The map's grid and rotate() are scoped inside the Leaflet initialization.
+ // Use the snapshot's own CF projection and coordinates, independent of map state.
+ const expected=key==='regional'?[26.7,15,750,800]:[30,0,549,459];
+ if(!Number.isFinite(m.projection?.pole)||!Number.isFinite(m.projection?.centralLon)||Math.abs(m.projection.pole-expected[0])>1e-5||Math.abs(m.projection.centralLon-expected[1])>1e-5||m.nx!==expected[2]||m.ny!==expected[3])throw Error('Snapshot projection mismatch');
+ const rad=Math.PI/180,deg=180/Math.PI;
+ const a=(p.lng-m.projection.centralLon)*rad,b=p.lat*rad;
+ const sp=Math.sin(m.projection.pole*rad),cp=Math.cos(m.projection.pole*rad);
+ const x=deg*Math.atan2(Math.cos(b)*Math.sin(a),cp*Math.sin(b)+sp*Math.cos(b)*Math.cos(a));
+ const y=deg*Math.asin(Math.max(-1,Math.min(1,sp*Math.sin(b)-cp*Math.cos(b)*Math.cos(a))));
+ const col=Math.round((x-m.x0)/m.dx),row=Math.round((y-m.y0)/m.dy);
  if(col<0||col>=m.nx||row<0||row>=m.ny)throw Error('Point outside snapshot grid');
  const t=m.tile_size,ty=Math.floor(row/t),tx=Math.floor(col/t),w=Math.min(t,m.nx-tx*t),h=Math.min(t,m.ny-ty*t),n=m.times.length;
  const url=root+taxon+'/'+ty+'_'+tx+'.bin.gz?v='+encodeURIComponent(m.generated);
