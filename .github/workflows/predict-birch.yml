@@ -1,0 +1,82 @@
+name: Predict birch onset M7
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/predict-birch.yml'
+  workflow_run:
+    workflows: ['Build static SILAM forecast']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      forecast_run_id:
+        description: 'Optional successful static forecast workflow run ID'
+        required: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: birch-prediction
+  cancel-in-progress: false
+jobs:
+  predict:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Fetch model and meteorological forecast
+        env:
+          REQUESTED_RUN: ${{ inputs.forecast_run_id }}
+          TRIGGER_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          mkdir -p _onset_input/forecast _onset_input/history _onset_output
+          gh release download model-birch-m7-v1 --pattern M7.rds --dir _onset_input
+          echo 'c4d2a7927f61b1b8672ee19727c0bdffc118610702dea6113e35a89be8690140  _onset_input/M7.rds' | sha256sum --check
+          run="${REQUESTED_RUN:-${TRIGGER_RUN:-}}"
+          if [[ -z "$run" ]]; then
+            run="$(gh run list --workflow static-silam.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          fi
+          test -n "$run"
+          gh run download "$run" --name regional-weather-forecast --dir _onset_input/forecast
+          test -f _onset_input/forecast/combined.nc
+          echo "Meteorological workflow run: $run" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retrieve season's archived weather
+        run: |
+          python -u - <<'PY'
+          import json, datetime, subprocess
+          from pathlib import Path
+          first=datetime.date.fromisoformat(json.loads(Path("_onset_input/forecast/combined.json").read_text())["first"])
+          season=first.year+(first.month>=11)
+          start=datetime.date(season-1,11,1)
+          end=first-datetime.timedelta(days=1)
+          cursor=start
+          while cursor<=end:
+              tag=f"weather-{cursor:%Y-%m}"
+              print("Downloading",tag,flush=True)
+              subprocess.run(["gh","release","download",tag,"--pattern","regional*.nc","--dir","_onset_input/history"],check=True)
+              cursor=(cursor.replace(day=28)+datetime.timedelta(days=4)).replace(day=1)
+          print("Historical files:",len(list(Path("_onset_input/history").glob("*.nc"))))
+          PY
+      - name: Install R dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends r-base r-cran-mgcv r-cran-ncdf4
+      - name: Calculate experimental birch M7 predictions
+        run: |
+          Rscript --vanilla scripts/predict_birch.R _onset_input/M7.rds _onset_input/history _onset_input/forecast/combined.nc _onset_output
+          cat _onset_output/summary.txt >> "$GITHUB_STEP_SUMMARY"
+          du -h _onset_output/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: birch-m7-prediction
+          path: _onset_output/
+          if-no-files-found: error
+          retention-days: 7
