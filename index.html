@@ -59,7 +59,7 @@ fallbackMap.on('add',async()=>{
  if(lakesFallback||lakesLoading)return;
  lakesLoading=true;
  try{
-  const response=await fetch('https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@v5.1.2/geojson/ne_50m_lakes.geojson');
+  const response=await fetch('./data/ne_50m_lakes.geojson');
   if(!response.ok)throw Error(response.status);
   const geo=await response.json();
   lakesFallback=L.geoJSON(geo,{pane:'naturalEarthLakesPane',renderer:L.svg({pane:'naturalEarthLakesPane'}),style:lakeStyle,interactive:false,attribution:'Natural Earth 1:50m lakes (public domain)'}).addTo(fallbackMap);
