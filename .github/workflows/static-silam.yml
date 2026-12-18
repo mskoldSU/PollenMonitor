@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/static-silam.yml'
+      - 'index.html'
+      - 'birch-viewer.js'
   workflow_dispatch:
   schedule:
     - cron: '0 6 * * *'
