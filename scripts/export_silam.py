@@ -9,11 +9,12 @@ import argparse
 import numpy as np
 import netCDF4 as nc
 from benchmark_silam import latest, TAXA, TILE
+from archive_weather import daily_weather
 
 EXPECTED = {"regional": (750,800,26.7,15), "europe": (549,459,30,0)}
 PREFIXES = ("cnc_", "heatsum_", "poll_left_")
 
-def export(region, work, dest):
+def export(region, work, dest, weather_dest=None):
     work.mkdir(parents=True, exist_ok=True)
     dest.mkdir(parents=True, exist_ok=True)
     url = latest(region)
@@ -43,6 +44,8 @@ def export(region, work, dest):
             dates=nc.num2date(tv[:],tv.units,getattr(tv,"calendar","standard"))
             assert len(dates)>0 and all((b-a).total_seconds()==3600 for a,b in zip(dates[:-1],dates[1:]))
             timestamps=[d.isoformat()+"Z" for d in dates]
+            if weather_dest is not None:
+                daily_weather(ds, region, url, weather_dest, td, yd, xd, dates, projection)
             # One tile per taxon keeps downloads small. All three series remain hourly.
             units={}
             tiles=[]
@@ -98,5 +101,6 @@ if __name__=="__main__":
     p.add_argument("--region",choices=EXPECTED,required=True)
     p.add_argument("--work",type=Path,required=True)
     p.add_argument("--dest",type=Path,required=True)
+    p.add_argument("--weather-dest",type=Path)
     args=p.parse_args()
-    export(args.region,args.work,args.dest)
+    export(args.region,args.work,args.dest,args.weather_dest)
