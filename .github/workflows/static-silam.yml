@@ -28,7 +28,7 @@ jobs:
           cp index.html source-mask*.json _site/
           cp -r data _site/
           python -u scripts/export_silam.py --region regional --work "$RUNNER_TEMP/silam" --dest _site/forecast/regional --weather-dest _weather
-          python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe --weather-dest _weather
+          python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe
           du -sh _site _site/forecast/*
           test "$(du -sb _site | cut -f1)" -lt 950000000
       - uses: actions/upload-pages-artifact@v3
@@ -60,10 +60,10 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           files=(_weather/*.nc)
-          test "${#files[@]}" -eq 2
+          test "${#files[@]}" -eq 1
           for file in "${files[@]}"; do
             name="$(basename "$file")"
-            [[ "$name" =~ ^(regional|europe)-([0-9]{4}-[0-9]{2})-([0-9]{2})\.nc$ ]]
+            [[ "$name" =~ ^(regional)-([0-9]{4}-[0-9]{2})-([0-9]{2})\.nc$ ]]
             month="${BASH_REMATCH[2]}"
             tag="weather-$month"
             date="${month}-${BASH_REMATCH[3]}"
@@ -71,7 +71,7 @@ jobs:
               echo "::warning::Latest available model run for $name is not today's UTC run"
             fi
             if ! gh release view "$tag" >/dev/null 2>&1; then
-              gh release create "$tag" --target "$GITHUB_SHA" --title "SILAM weather $month" --notes "Daily first-24-hour SILAM forecast meteorological summaries; not observations. One immutable NetCDF asset per region and run date." --latest=false
+              gh release create "$tag" --target "$GITHUB_SHA" --title "SILAM weather $month" --notes "Daily first-24-hour SILAM forecast meteorological summaries; not observations. One immutable Northern Europe NetCDF asset per run date." --latest=false
             fi
             assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
             if grep -Fxq "$name" <<< "$assets"; then
