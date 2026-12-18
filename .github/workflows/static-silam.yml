@@ -1,0 +1,48 @@
+name: Build static SILAM forecast
+on:
+  push:
+    paths:
+      - '.github/workflows/static-silam.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: static-silam-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install netCDF4 numpy
+      - name: Build website and forecast tiles
+        run: |
+          mkdir -p _site/forecast
+          cp index.html source-mask*.json _site/
+          cp -r data _site/
+          python -u scripts/export_silam.py --region regional --work "$RUNNER_TEMP/silam" --dest _site/forecast/regional
+          python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe
+          du -sh _site _site/forecast/*
+          test "$(du -sb _site | cut -f1)" -lt 950000000
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+          retention-days: 7
+  deploy:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy website
+        id: deployment
+        uses: actions/deploy-pages@v4
