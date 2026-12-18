@@ -91,7 +91,6 @@ const PresenceLayer=L.GridLayer.extend({
     const k=row*nx+col;
     const value=(packed.charCodeAt(k>>2)>>(2*(k&3)))&3;
     if(value===1)pixels.data.set([0,131,82,255],4*(j*size+i));
-    if(value===0)pixels.data.set([228,142,36,180],4*(j*size+i));
    }
   }
   ctx.putImageData(pixels,0,0);
@@ -112,11 +111,9 @@ async function showPresence(){
    snapshot=await response.json();
    if(!toggle.checked)return;
   }
-  const {data,counts}=snapshot.taxa[$('taxon').value];
+  const {data}=snapshot.taxa[$('taxon').value];
   packed=atob(data);
-  const pct=i=>(100*counts[i]/(snapshot.nx*snapshot.ny)).toFixed(2)+'%';
-  legend.textContent=snapshot.timestamp.slice(0,16).replace('T',' ')+' UTC · Green: positive '+pct(1)+
-   ' · Orange: zero '+pct(0)+' · Clear: missing '+pct(2)+' · Full grid';
+  legend.hidden=true;
   presence.addTo(map);
  }catch(error){
   legend.textContent='Static snapshot unavailable. Toggle to retry.';
