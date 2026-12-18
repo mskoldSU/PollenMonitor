@@ -1,0 +1,31 @@
+name: Build European source mask (one-time)
+on:
+  push:
+    paths:
+      - '.github/workflows/build-europe-mask.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install netCDF4 numpy
+      - run: python scripts/build_source_mask.py --region europe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: europe-source-mask
+          path: source-mask-europe.json
+      - name: Commit snapshot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add source-mask-europe.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Add one-time European SILAM source mask and grid metadata"
+          git push
