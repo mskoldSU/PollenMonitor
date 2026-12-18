@@ -1,0 +1,43 @@
+name: Benchmark full SILAM files
+on:
+  push:
+    paths:
+      - '.github/workflows/benchmark-silam.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        region: [regional, europe]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install netCDF4 numpy
+      - name: Benchmark download, processing and compression
+        run: |
+          df -h .
+          free -h
+          python -u scripts/benchmark_silam.py --region ${{ matrix.region }} --work "${RUNNER_TEMP}/silam-benchmark" --report "benchmark-results/${{ matrix.region }}.json"
+      - name: Summarize
+        if: always()
+        run: |
+          if [ -f "benchmark-results/${{ matrix.region }}.json" ]; then
+            echo '### SILAM benchmark: ${{ matrix.region }}' >> "$GITHUB_STEP_SUMMARY"
+            echo '~~~json' >> "$GITHUB_STEP_SUMMARY"
+            cat "benchmark-results/${{ matrix.region }}.json" >> "$GITHUB_STEP_SUMMARY"
+            echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: silam-benchmark-${{ matrix.region }}
+          path: benchmark-results/
+          retention-days: 30
