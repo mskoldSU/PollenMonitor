@@ -31,8 +31,21 @@ export default {
     upstream.searchParams.set("timeStride","1");
     upstream.searchParams.set("accept","csv");
     try {
-      const r=await fetch(upstream,{redirect:"error"});
-      return new Response(r.body,{status:r.status,headers:{...cors,"Content-Type":"text/plain"}});
-    } catch { return error("SILAM unavailable",502); }
+      let target=upstream;
+      for(let hop=0;hop<=5;hop++){
+        const r=await fetch(target,{redirect:"manual"});
+        if([301,302,303,307,308].includes(r.status)){
+          const location=r.headers.get("Location");
+          if(!location)return error("SILAM redirect without Location",502);
+          const next=new URL(location,target);
+          if(next.origin!==upstream.origin)return error("SILAM redirected to a different origin: "+next.origin,502);
+          await r.body?.cancel();
+          target=next;
+          continue;
+        }
+        return new Response(r.body,{status:r.status,headers:{...cors,"Content-Type":"text/plain"}});
+      }
+      return error("SILAM returned too many redirects",502);
+    } catch(e) { return error("SILAM request failed ("+region+"): "+String(e.message||e),502); }
   }
 };
