@@ -5,7 +5,7 @@ from pathlib import Path
 import netCDF4 as nc
 import numpy as np
 
-DATASETS = {"regional": "silam_regional_pollen_v6_1", "europe": "silam_europe_pollen_v6_1_1"}
+DATASETS = {"regional": "silam_regional_pollen_v6_1", "europe": "silam_europe_pollen_v6_1"}
 EXPECTED = {"regional": (800,750,[-5.515,11.337502,-9.510,8.467501]),
             "europe": (459,549,[-14.9,39.9,-29.9,15.9])}
 TAXA = ("ALDER_m22", "BIRCH_m22", "HAZEL_m23")

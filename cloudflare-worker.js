@@ -1,7 +1,7 @@
 // Deploy this entire file to the existing silam-proxy Worker.
 const models = {
   regional: "silam_regional_pollen_v6_1",
-  europe: "silam_europe_pollen_v6_1_1"
+  europe: "silam_europe_pollen_v6_1"
 };
 export default {
   async fetch(request) {
