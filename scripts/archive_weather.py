@@ -9,24 +9,27 @@ import re
 import netCDF4 as nc
 import numpy as np
 
-def daily_weather(ds, region, url, dest, td, yd, xd, dates, projection):
+def daily_weather(ds, region, url, dest, td, yd, xd, dates, projection, day_offset=0):
     match = re.search(r"_(\d{10})\.nc4$", url)
     if not match:
         raise ValueError(f"Unrecognized model run URL: {url}")
     run = datetime.strptime(match[1], "%Y%m%d%H").replace(tzinfo=timezone.utc)
     if run.hour != 0:
         raise ValueError(f"Expected 00 UTC run: {run}")
-    expected = [(run+timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M:%S") for i in range(1,25)]
+    if day_offset < 0: raise ValueError('Negative forecast day')
+    start = 24 * day_offset
+    day = run + timedelta(days=day_offset)
+    expected = [(day+timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M:%S") for i in range(1,25)]
     actual = [d.strftime("%Y-%m-%dT%H:%M:%S") for d in dates]
-    if actual[:24] != expected:
-        raise ValueError("Missing or irregular first 24 forecast-hour endpoints")
+    if actual[start:start+24] != expected:
+        raise ValueError("Missing or irregular 24 forecast-hour endpoints")
     source_attrs = {}
     def get(name, units):
         v = ds[name]
         if v.dimensions != (td,yd,xd) or v.units not in units:
             raise ValueError(f"Unexpected {name} dimensions/units: {v.dimensions}, {v.units}")
         source_attrs[name] = {k:str(v.getncattr(k)) for k in v.ncattrs()}
-        a = np.ma.asarray(v[:24,:,:],dtype=np.float32).filled(np.nan)
+        a = np.ma.asarray(v[start:start+24,:,:],dtype=np.float32).filled(np.nan)
         if not np.isfinite(a).any():
             raise ValueError(f"No valid data for {name}")
         return a
@@ -48,7 +51,7 @@ def daily_weather(ds, region, url, dest, td, yd, xd, dates, projection):
     del w
     import json
     dest.mkdir(parents=True,exist_ok=True)
-    date=run.strftime("%Y-%m-%d")
+    date=day.strftime("%Y-%m-%d")
     path=dest/f"{region}-{date}.nc"
     tmp=path.with_suffix(".tmp")
     with nc.Dataset(tmp,"w",format="NETCDF4") as out:
@@ -56,7 +59,7 @@ def daily_weather(ds, region, url, dest, td, yd, xd, dates, projection):
             "Conventions":"CF-1.8",
             "title":"SILAM daily short-range forecast weather summaries",
             "region":region,"source_url":url,"model_run_utc":run.isoformat(),
-            "date_utc":date,"forecast_hour_start":1,"forecast_hour_end":24,
+            "date_utc":date,"forecast_hour_start":start+1,"forecast_hour_end":start+24,
             "sampling_convention":"24 hourly forecast endpoints 01 UTC through next-day 00 UTC",
             "precipitation_assumption":"hourly rate is representative of the preceding hour; verify against source metadata",
             "source_variable_attributes":json.dumps(source_attrs),
@@ -74,7 +77,7 @@ def daily_weather(ds, region, url, dest, td, yd, xd, dates, projection):
         tv.calendar="standard"
         tv.standard_name="time"
         tv.bounds="time_bounds"
-        hour=run.timestamp()/3600
+        hour=day.timestamp()/3600
         tv[:]=hour+12
         out.createVariable("time_bounds","f8",("time","nv"))[:]=[[hour,hour+24]]
         pole=out.createVariable("rotated_pole","i1")
