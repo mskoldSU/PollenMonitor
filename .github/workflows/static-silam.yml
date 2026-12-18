@@ -1,6 +1,7 @@
 name: Build static SILAM forecast
 on:
   push:
+    branches: [main]
     paths:
       - '.github/workflows/static-silam.yml'
   workflow_dispatch:
@@ -15,7 +16,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,13 +26,32 @@ jobs:
       - name: Build website and forecast tiles
         run: |
           mkdir -p _site/forecast
-          cp index.html source-mask*.json _site/
+          cp index.html birch-viewer.js source-mask*.json _site/
           cp -r data _site/
           python -u scripts/export_silam.py --region regional --work "$RUNNER_TEMP/silam" --dest _site/forecast/regional --weather-dest _weather --forecast-weather-dest _weather_forecast
           python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe --forecast-weather-dest _weather_forecast
           python -u scripts/merge_weather_forecast.py --root _weather_forecast --dest _weather_forecast/combined.nc
           du -sh _site _site/forecast/*
           test "$(du -sb _site | cut -f1)" -lt 950000000
+      - name: Calculate and export birch phenology
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p _onset_input/history _onset_output
+          gh release download model-birch-m7-v1 --pattern M7.rds --dir _onset_input
+          echo 'c4d2a7927f61b1b8672ee19727c0bdffc118610702dea6113e35a89be8690140  _onset_input/M7.rds' | sha256sum --check
+          python -u scripts/fetch_onset_history.py _weather_forecast/combined.json _onset_input/history
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends r-base r-cran-mgcv r-cran-ncdf4
+          Rscript --vanilla scripts/predict_birch.R _onset_input/M7.rds _onset_input/history _weather_forecast/combined.nc _onset_output
+          python -u scripts/export_birch.py --src _onset_output --dest _birch_site
+          mv _birch_site _site/forecast/birch
+          cat _onset_output/summary.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Check final website size
+        run: test "$(du -sb _site | cut -f1)" -lt 950000000
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
