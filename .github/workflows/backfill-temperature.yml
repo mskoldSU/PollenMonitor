@@ -1,0 +1,66 @@
+name: Backfill winter chilling temperatures
+on:
+  push:
+    paths:
+      - '.github/workflows/backfill-temperature.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: winter-temperature-backfill
+  cancel-in-progress: false
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install netCDF4 numpy scipy
+      - name: Extract missing winter dates
+        run: |
+          mkdir -p _backfill
+          python -u scripts/backfill_temperature.py --start 2026-11-01 --end 2026-12-17 --dest _backfill
+      - name: Archive successful dates even if some fail
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(_backfill/*.nc)
+          for month in 2026-11 2026-12; do
+            tag="weather-$month"
+            monthfiles=(_backfill/regional-temperature-"$month"-*.nc)
+            (( ${#monthfiles[@]} > 0 )) || continue
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              gh release create "$tag" --target "$GITHUB_SHA" --title "SILAM weather $month" --notes "Daily short-range SILAM forecast meteorological summaries; not observations. Temperature-only backfill assets are distinguished by filename and record their source grid and interpolation." --latest=false
+            fi
+            assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+            for file in "${monthfiles[@]}"; do
+              name="$(basename "$file")"
+              full="${name/regional-temperature-/regional-}"
+              if grep -Fxq "$name" <<< "$assets" || grep -Fxq "$full" <<< "$assets"; then
+                echo "Already archived: $name"
+              else
+                gh release upload "$tag" "$file"
+                echo "Archived: $name"
+              fi
+            done
+          done
+          echo "Backfill files: ${#files[@]}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f _backfill/backfill-report.json ]]; then
+            cat _backfill/backfill-report.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: winter-temperature-backfill
+          path: _backfill/
+          retention-days: 7
