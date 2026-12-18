@@ -11,22 +11,24 @@
 </style>
 </head>
 <body><main>
-<h1>SILAM pollen point viewer</h1><p class="muted">Regional model · Hourly output · Select a location inside the blue model boundary. All available hourly data are shown.</p>
+<h1>SILAM pollen point viewer</h1><p class="muted">Northern Europe or Europe · Hourly output · Select a location inside the blue model boundary. All available hourly data are shown.</p>
 <div class="layout"><section class="panel">
-<div class="toolbar"><label for="taxon">Taxon</label><select id="taxon"><option value="ALDER_m22">Alder</option><option value="BIRCH_m22">Birch</option><option value="HAZEL_m23">Hazel</option></select><button id="refresh">Refresh</button><button id="fitDomain">Show full domain</button></div>
+<div class="toolbar"><label for="region">Region</label><select id="region"><option value="regional">Northern Europe</option><option value="europe">Europe</option></select><label for="taxon">Taxon</label><select id="taxon"><option value="ALDER_m22">Alder</option><option value="BIRCH_m22">Birch</option><option value="HAZEL_m23">Hazel</option></select><button id="refresh">Refresh</button><button id="fitDomain">Show full domain</button></div>
 <label><input id="presence" type="checkbox"> Inferred pollen-source presence</label>
 <p id="presenceInfo" class="muted" role="status" hidden></p>
-<div id="map" aria-label="Clickable location map"></div><p id="location" class="muted"></p><p id="mapNotice" class="muted" role="status">Blue outline: SILAM regional grid extent (outer grid centres).</p>
+<div id="map" aria-label="Clickable location map"></div><p id="location" class="muted"></p><p id="mapNotice" class="muted" role="status">Blue outline: selected SILAM grid extent (outer grid centres).</p>
 <details id="fallback"><summary>Direct CSV links and manual import</summary><p>Open the concentration link to test the SILAM endpoint directly. If both links return CSV, save the files and import them here. A successful direct download does not guarantee browser cross-origin access.</p><p><a id="linkA" target="_blank" rel="noopener">Concentration CSV</a> · <a id="linkB" target="_blank" rel="noopener">Phenology CSV</a></p><label>Concentration CSV <input id="fileA" type="file" accept=".csv,.txt,text/csv"></label><label>Phenology CSV <input id="fileB" type="file" accept=".csv,.txt,text/csv"></label><button id="import">Plot CSV files</button></details>
 </section><section class="panel"><div id="status" role="status" aria-live="polite">Select a location.</div><div id="chart"></div></section></div>
-<footer>Source: <a href="https://thredds.silam.fmi.fi/thredds/catalog/catalog.html" target="_blank" rel="noopener">FMI SILAM THREDDS</a> · Regional v6.1 / Best Time Series · Model output, not observations · UTC · Concentration at 12.5 m.</footer>
+<footer>Source: <a href="https://thredds.silam.fmi.fi/thredds/catalog/catalog.html" target="_blank" rel="noopener">FMI SILAM THREDDS</a> · <span id="modelName">Regional v6.1</span> / Best Time Series · Model output, not observations · UTC · Concentration at 12.5 m.</footer>
 </main><script>
 'use strict';
-const endpoint='https://thredds.silam.fmi.fi/thredds/ncss/grid/silam_regional_pollen_v6_1/silam_regional_pollen_v6_1_best.ncd';
+const models={regional:{name:'Regional v6.1',dataset:'silam_regional_pollen_v6_1',mask:'source-mask.json'},europe:{name:'Europe v6.1.1',dataset:'silam_europe_pollen_v6_1_1',mask:'source-mask-europe.json'}};
+let region='regional';
+function endpoint(){const d=models[region].dataset;return 'https://thredds.silam.fmi.fi/thredds/ncss/grid/'+d+'/'+d+'_best.ncd';}
 const $=id=>document.getElementById(id);
 let point={lat:59.33,lng:18.07}, controller, generation=0;
 function variables(){const suffix='POLLEN_'+$('taxon').value;return ['cnc_','heatsum_','poll_left_'].map(v=>v+suffix);}
-function query(vars,height){const u=new URL(endpoint);u.search=new URLSearchParams({var:vars.join(','),latitude:point.lat.toFixed(5),longitude:point.lng.toFixed(5),time:'all',timeStride:'1',accept:'csv'});if(height!==undefined)u.searchParams.set('vertCoord',height);return u.href;}
+function query(vars,height){const u=new URL(endpoint());u.search=new URLSearchParams({var:vars.join(','),latitude:point.lat.toFixed(5),longitude:point.lng.toFixed(5),time:'all',timeStride:'1',accept:'csv'});if(height!==undefined)u.searchParams.set('vertCoord',height);return u.href;}
 function status(s,error=false){$('status').textContent=s;$('status').className=error?'error':'';}
 function csvRows(text){ // CSV, including quoted fields, escaped quotes and CRLF.
  const rows=[];let row=[],field='',quoted=false;
@@ -41,7 +43,7 @@ function parse(text,vars){const rows=csvRows(text);if(rows.length<2)throw Error(
 function merge(a,b){const times=[...a.keys()].sort((x,y)=>x-y);if(!times.length||a.size!==b.size||times.some(t=>!b.has(t)))throw Error('Time grids differ; refresh both requests.');return times.map(t=>[t,a.get(t)[0],...b.get(t)]);}
 function plot(rows,source){const x=rows.map(r=>new Date(r[0]).toISOString());const titles=['Pollen concentration (grains/m³)','Heat sum (SILAM deg_time)','Pollen left in catkins (%)'];const traces=titles.map((name,i)=>({name,x,y:rows.map(r=>r[i+1]===null?null:r[i+1]*(i===2?100:1)),type:'scatter',mode:'lines',line:{color:['#226b8a','#a45a22','#357651'][i],width:1.8},connectgaps:false,xaxis:'x'+(i?i+1:''),yaxis:'y'+(i?i+1:''),hovertemplate:'%{x|%d %b %H:%M} UTC<br>%{y:.4g}<extra></extra>'}));const axis={type:'date',showgrid:true,gridcolor:'#e4eaed',tickformat:'%d %b\n%H:%M'};const layout={grid:{rows:3,columns:1,pattern:'independent',roworder:'top to bottom'},xaxis:{...axis,matches:'x3',showticklabels:false},xaxis2:{...axis,matches:'x3',showticklabels:false},xaxis3:{...axis,title:{text:'Time (UTC)'}},margin:{l:65,r:15,t:38,b:52},showlegend:false,paper_bgcolor:'#fff',plot_bgcolor:'#fff',annotations:titles.map((text,i)=>({text,x:0,xanchor:'left',y:[1,0.64,0.28][i],yanchor:'bottom',xref:'paper',yref:'paper',showarrow:false,font:{size:13}})),yaxis:{rangemode:'tozero',gridcolor:'#e4eaed'},yaxis2:{gridcolor:'#e4eaed'},yaxis3:{rangemode:'tozero',gridcolor:'#e4eaed'}};Plotly.react('chart',traces,layout,{responsive:true,displaylogo:false});status(`${rows.length} time steps · ${new Date(rows[0][0]).toISOString().slice(0,16).replace('T',' ')} to ${new Date(rows.at(-1)[0]).toISOString().slice(0,16).replace('T',' ')} UTC · ${source}`);}
 const proxy='https://silam-proxy.skoldmobile.workers.dev/';
-async function read(url,signal){const u=new URL(proxy);u.search=new URL(url).search;const r=await fetch(u,{signal,cache:'no-store',credentials:'omit'});if(!r.ok)throw Error('Proxy HTTP '+r.status+': '+(await r.text()).slice(0,200));return r.text();}
+async function read(url,signal){const u=new URL(proxy);u.search=new URL(url).search;const requested=new URL(url).pathname.includes('silam_europe_pollen_v6_1_1')?'europe':'regional';u.searchParams.set('region',requested);const r=await fetch(u,{signal,cache:'no-store',credentials:'omit'});if(requested==='europe'&&r.headers.get('X-SILAM-Region')!=='europe')throw Error('Cloudflare Worker must be updated for Europe');if(!r.ok)throw Error('Proxy HTTP '+r.status+': '+(await r.text()).slice(0,200));return r.text();}
 async function update(){const id=++generation;controller?.abort();controller=new AbortController();const vars=variables(),a=query(vars.slice(0,1),12.5),b=query(vars.slice(1));$('linkA').href=a;$('linkB').href=b;$('fileA').value='';$('fileB').value='';$('location').textContent=`Selected: ${point.lat.toFixed(4)}° N, ${point.lng.toFixed(4)}° E`;Plotly.purge('chart');status('Retrieving hourly model output…');const timeout=setTimeout(()=>controllerForRequest.abort(),45000);const controllerForRequest=controller;
  try{const [aa,bb]=await Promise.all([read(a,controller.signal),read(b,controller.signal)]);if(id!==generation)return;plot(merge(parse(aa,vars.slice(0,1)),parse(bb,vars.slice(1))),'SILAM live query via Cloudflare');}catch(e){if(id!==generation)return;status('Live query failed: '+(e.name==='AbortError'?'request timed out':e.message)+'. Open the Concentration CSV link below. If it returns CSV but this page cannot fetch it, check the Cloudflare Worker deployment and response. If it also fails, inspect the SILAM server response.',true);$('fallback').open=true;}finally{clearTimeout(timeout);}}
 $('import').addEventListener('click',async()=>{if(!$('fileA').files[0]||!$('fileB').files[0]){status('Select both CSV files first.',true);return;}const id=++generation;controller?.abort();const vars=variables();try{const [a,b]=await Promise.all([$('fileA').files[0].text(),$('fileB').files[0].text()]);if(id!==generation)return;plot(merge(parse(a,vars.slice(0,1)),parse(b,vars.slice(1))),'Imported CSV files; location not independently verified');}catch(e){if(id===generation)status(e.message,true);}});
@@ -51,27 +53,51 @@ const osm=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
  maxNativeZoom:19,maxZoom:19,referrerPolicy:'strict-origin-when-cross-origin',noWrap:true
 });
 osm.addTo(map);
+let detailedFallback;
+fallbackMap.on('add',async()=>{
+ if(detailedFallback)return;
+ try{
+  const response=await fetch('https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@v5.1.2/geojson/ne_50m_admin_0_countries.geojson');
+  if(!response.ok)throw Error(response.status);
+  const geo=await response.json();
+  detailedFallback=L.geoJSON(geo,{style:{color:'#879b91',weight:1,fillColor:'#dce6d5',fillOpacity:1},interactive:false,attribution:'Natural Earth 1:50m (public domain)'});
+  fallbackMap.clearLayers();detailedFallback.addTo(fallbackMap);
+ }catch(error){/* retain the embedded fallback if the detailed map cannot load */}
+});
 L.control.layers({'OpenStreetMap':osm,'Natural Earth (no tiles)':fallbackMap},null,{collapsed:true}).addTo(map);
 let tileErrors=0;
-osm.on('tileerror',()=>{if(++tileErrors>=3&&map.hasLayer(osm)){map.removeLayer(osm);fallbackMap.addTo(map);$('mapNotice').textContent='OpenStreetMap tiles unavailable; using Natural Earth. Blue outline: SILAM regional grid extent.';}});
+osm.on('tileerror',()=>{if(++tileErrors>=3&&map.hasLayer(osm)){map.removeLayer(osm);fallbackMap.addTo(map);$('mapNotice').textContent='OpenStreetMap tiles unavailable; using Natural Earth. Blue outline: selected SILAM grid extent.';}});
 osm.on('tileload',()=>{tileErrors=0;});
 map.on('baselayerchange',()=>{tileErrors=0;});
  // FMI CF rotated_latitude_longitude metadata, 2026-12-18:
  // grid_north_pole_latitude=26.7, grid_north_pole_longitude=-165.
  // Use the range of outermost cell centres rather than extrapolating beyond them.
-const grid={xmin:-5.515,xmax:11.337502,ymin:-9.510,ymax:8.467501,pole:26.7,centralLon:15};
-const rad=Math.PI/180,deg=180/Math.PI,sp=Math.sin(grid.pole*rad),cp=Math.cos(grid.pole*rad);
+const regionalGrid={xmin:-5.515,xmax:11.337502,ymin:-9.510,ymax:8.467501,pole:26.7,centralLon:15};
+let grid=regionalGrid;
+const rad=Math.PI/180,deg=180/Math.PI;
+let sp=Math.sin(grid.pole*rad),cp=Math.cos(grid.pole*rad);
 const clamp=x=>Math.max(-1,Math.min(1,x));
 function unrotate(x,y){const a=x*rad,b=y*rad;return [deg*Math.asin(clamp(sp*Math.sin(b)+cp*Math.cos(b)*Math.cos(a))),grid.centralLon+deg*Math.atan2(Math.cos(b)*Math.sin(a),sp*Math.cos(b)*Math.cos(a)-cp*Math.sin(b))];}
 function rotate(lat,lon){const a=(lon-grid.centralLon)*rad,b=lat*rad;return [deg*Math.atan2(Math.cos(b)*Math.sin(a),cp*Math.sin(b)+sp*Math.cos(b)*Math.cos(a)),deg*Math.asin(clamp(sp*Math.sin(b)-cp*Math.cos(b)*Math.cos(a)))];}
 function inside(p){const [x,y]=rotate(p.lat,p.lng),tol=1e-7;return x>=grid.xmin-tol&&x<=grid.xmax+tol&&y>=grid.ymin-tol&&y<=grid.ymax+tol;}
-const corners=[[grid.xmin,grid.ymin],[grid.xmax,grid.ymin],[grid.xmax,grid.ymax],[grid.xmin,grid.ymax]];
-const ring=[];for(let i=0;i<4;i++){const a=corners[i],b=corners[(i+1)%4];for(let j=0;j<100;j++){const f=j/100;ring.push(unrotate(a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1])));}}
-const domain=L.polygon(ring,{color:'#1463b0',weight:2,fillColor:'#1463b0',fillOpacity:0.035,interactive:false}).addTo(map);
+function domainRing(){const corners=[[grid.xmin,grid.ymin],[grid.xmax,grid.ymin],[grid.xmax,grid.ymax],[grid.xmin,grid.ymax]];
+const ring=[];for(let i=0;i<4;i++){const a=corners[i],b=corners[(i+1)%4];for(let j=0;j<100;j++){const f=j/100;ring.push(unrotate(a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1])));}}return ring;}
+const domain=L.polygon(domainRing(),{color:'#1463b0',weight:2,fillColor:'#1463b0',fillOpacity:0.035,interactive:false}).addTo(map);
 function fitDomain(){map.fitBounds(domain.getBounds(),{padding:[16,16]});}
 $('fitDomain').addEventListener('click',fitDomain);fitDomain();
 const toggle=$('presence'), legend=$('presenceInfo');
-let snapshot, packed;
+let snapshot, packed, overlayGeneration=0;
+const snapshots={};
+async function loadSnapshot(key){
+ if(snapshots[key])return snapshots[key];
+ const response=await fetch(models[key].mask);
+ if(!response.ok)throw Error('Static grid not yet available (HTTP '+response.status+')');
+ const s=await response.json();
+ if(key==='europe'&&(s.region!==key||s.nx!==549||s.ny!==459||!Number.isFinite(s.projection?.pole)||!Number.isFinite(s.projection?.centralLon)))throw Error('Unexpected European grid metadata');
+ if(!s.dataset?.includes('/'+models[key].dataset+'/'))throw Error('Mask dataset mismatch');
+ snapshots[key]=s;return s;
+}
+function gridFromSnapshot(s){const x1=s.x0+(s.nx-1)*s.dx,y1=s.y0+(s.ny-1)*s.dy;return {xmin:Math.min(s.x0,x1),xmax:Math.max(s.x0,x1),ymin:Math.min(s.y0,y1),ymax:Math.max(s.y0,y1),...s.projection};}
 const PresenceLayer=L.GridLayer.extend({
  createTile(coords){
   const tile=document.createElement('canvas');
@@ -100,26 +126,43 @@ const PresenceLayer=L.GridLayer.extend({
 const presence=new PresenceLayer({pane:'tilePane',zIndex:300,opacity:0.48,
  noWrap:true,bounds:domain.getBounds().pad(0.01)});
 async function showPresence(){
+ const id=++overlayGeneration,key=region;
  presence.remove();
  legend.hidden=!toggle.checked;
  if(!toggle.checked)return;
  try{
   legend.textContent='Loading static snapshot…';
-  if(!snapshot){
-   const response=await fetch('source-mask.json');
-   if(!response.ok)throw Error(response.status);
-   snapshot=await response.json();
-   if(!toggle.checked)return;
-  }
+  const loaded=await loadSnapshot(key);
+  if(id!==overlayGeneration||key!==region||!toggle.checked)return;
+  snapshot=loaded;
+  presence.options.bounds=domain.getBounds().pad(0.01);
   const {data}=snapshot.taxa[$('taxon').value];
   packed=atob(data);
   legend.hidden=true;
   presence.addTo(map);
  }catch(error){
-  legend.textContent='Static snapshot unavailable. Toggle to retry.';
+  if(id===overlayGeneration){legend.hidden=false;legend.textContent='Static snapshot unavailable. Toggle to retry.';}
  }
 }
 toggle.addEventListener('change',showPresence);
 $('taxon').addEventListener('change',showPresence);
-const marker=L.circleMarker(point,{radius:7,color:'#155c8a',fillOpacity:0.9}).addTo(map);map.on('click',e=>{const p=L.latLng(e.latlng.lat,((e.latlng.lng+180)%360+360)%360-180);if(!inside(p)){$('mapNotice').textContent='Outside SILAM regional grid. Select a location within the blue outline.';return;}$('mapNotice').textContent='Blue outline: SILAM regional grid extent (outer grid centres).';point=p;marker.setLatLng(point);update();});$('taxon').addEventListener('change',update);$('refresh').addEventListener('click',update);update();}
+const marker=L.circleMarker(point,{radius:7,color:'#155c8a',fillOpacity:0.9}).addTo(map);map.on('click',e=>{const p=L.latLng(e.latlng.lat,((e.latlng.lng+180)%360+360)%360-180);if(!inside(p)){$('mapNotice').textContent='Outside selected SILAM grid. Select a location within the blue outline.';return;}$('mapNotice').textContent='Blue outline: selected SILAM grid extent (outer grid centres).';point=p;marker.setLatLng(point);update();});$('taxon').addEventListener('change',update);$('refresh').addEventListener('click',update);
+$('region').addEventListener('change',async()=>{
+ const requested=$('region').value;
+ if(requested===region)return;
+ $('region').disabled=true;
+ try{
+  const next=requested==='regional'?regionalGrid:gridFromSnapshot(await loadSnapshot(requested));
+  ++generation;controller?.abort();++overlayGeneration;presence.remove();
+  region=requested;grid=next;sp=Math.sin(grid.pole*rad);cp=Math.cos(grid.pole*rad);
+  $('modelName').textContent=models[region].name;
+  domain.setLatLngs(domainRing());
+  if(!inside(point)){const [lat,lng]=unrotate((grid.xmin+grid.xmax)/2,(grid.ymin+grid.ymax)/2);point=L.latLng(lat,lng);}
+  marker.setLatLng(point);fitDomain();
+  $('mapNotice').textContent='Blue outline: selected SILAM grid extent (outer grid centres).';
+  showPresence();update();
+ }catch(error){$('region').value=region;$('mapNotice').textContent='Europe not ready: '+error.message;}
+ finally{$('region').disabled=false;}
+});
+update();}
 </script></body></html>
