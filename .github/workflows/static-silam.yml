@@ -4,6 +4,8 @@ on:
     paths:
       - '.github/workflows/static-silam.yml'
   workflow_dispatch:
+  schedule:
+    - cron: '47 9 * * *'  # 10:47 CET / 11:47 CEST
 permissions:
   contents: read
 concurrency:
