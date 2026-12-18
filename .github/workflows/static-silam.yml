@@ -33,7 +33,6 @@ jobs:
           path: _site
           retention-days: 7
   deploy:
-    if: github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-latest
     permissions:
