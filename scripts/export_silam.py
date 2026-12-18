@@ -1,6 +1,7 @@
 """Publish native-grid hourly SILAM pollen tiles for a static browser viewer."""
 import gzip
 import json
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -14,7 +15,7 @@ from archive_weather import daily_weather
 EXPECTED = {"regional": (750,800,26.7,15), "europe": (549,459,30,0)}
 PREFIXES = ("cnc_", "heatsum_", "poll_left_")
 
-def export(region, work, dest, weather_dest=None):
+def export(region, work, dest, weather_dest=None, forecast_weather_dest=None):
     work.mkdir(parents=True, exist_ok=True)
     dest.mkdir(parents=True, exist_ok=True)
     url = latest(region)
@@ -44,7 +45,13 @@ def export(region, work, dest, weather_dest=None):
             dates=nc.num2date(tv[:],tv.units,getattr(tv,"calendar","standard"))
             assert len(dates)>0 and all((b-a).total_seconds()==3600 for a,b in zip(dates[:-1],dates[1:]))
             timestamps=[d.isoformat()+"Z" for d in dates]
-            if weather_dest is not None:
+            if forecast_weather_dest is not None:
+                for offset in range(len(dates)//24):
+                    weather_file = daily_weather(ds, region, url, forecast_weather_dest/region, td, yd, xd, dates, projection, day_offset=offset)
+                    if offset == 0 and weather_dest is not None:
+                        weather_dest.mkdir(parents=True,exist_ok=True)
+                        shutil.copy2(weather_file,weather_dest/weather_file.name)
+            elif weather_dest is not None:
                 daily_weather(ds, region, url, weather_dest, td, yd, xd, dates, projection)
             # One tile per taxon keeps downloads small. All three series remain hourly.
             units={}
@@ -102,5 +109,6 @@ if __name__=="__main__":
     p.add_argument("--work",type=Path,required=True)
     p.add_argument("--dest",type=Path,required=True)
     p.add_argument("--weather-dest",type=Path)
+    p.add_argument('--forecast-weather-dest',type=Path)
     args=p.parse_args()
-    export(args.region,args.work,args.dest,args.weather_dest)
+    export(args.region,args.work,args.dest,args.weather_dest,args.forecast_weather_dest)
