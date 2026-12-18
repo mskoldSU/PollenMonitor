@@ -1,0 +1,61 @@
+name: Investigate SILAM weather backfill
+on:
+  push:
+    paths:
+      - '.github/workflows/probe-backfill.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install netCDF4 numpy
+      - name: Inspect historical coverage and weather metadata
+        run: |
+          python -u - <<'PY'
+          import netCDF4 as nc
+          import numpy as np
+          import xml.etree.ElementTree as ET
+          from urllib.request import urlopen
+          import re
+          host="https://thredds.silam.fmi.fi/thredds"
+          models=["silam_europe_pollen_v6_1_1","silam_europe_v6_1_1","silam_europe_pollen_v6_1","silam_regional_pollen_v6_1","silam_regional_v6_1"]
+          names=["temp_2m","relat_humid_2m","prec_rate","windspeed_10m"]
+          for model in models:
+              print("\nMODEL",model,flush=True)
+              try:
+                  with urlopen(f"{host}/catalog/{model}/files/catalog.xml",timeout=30) as r:
+                      root=ET.fromstring(r.read())
+                  paths=sorted({e.get("urlPath") for e in root.iter() if e.get("urlPath") and re.search(r"\d{10}\.nc4?$",e.get("urlPath"))})
+                  print("Physical files:",len(paths),paths[:2],paths[-2:],flush=True)
+              except Exception as e:
+                  print("Catalogue error:",repr(e),flush=True)
+              try:
+                  url=f"{host}/dodsC/{model}/{model}_best.ncd"
+                  with nc.Dataset(url) as ds:
+                      print("Grid:",{k:len(v) for k,v in ds.dimensions.items()},flush=True)
+                      for name in ("rlat","rlon"):
+                          if name in ds.variables:
+                              a=ds[name][:]
+                              print(name,len(a),a[0],a[-1],flush=True)
+                      for name in names:
+                          if name not in ds.variables:
+                              print("MISSING",name,flush=True)
+                              continue
+                          v=ds[name]
+                          print(name,v.dimensions,v.shape,{k:str(v.getncattr(k)) for k in v.ncattrs()},flush=True)
+                          t=ds[v.dimensions[0]]
+                          times=nc.num2date(t[:],t.units,getattr(t,"calendar","standard"))
+                          print("Time",len(times),str(times[0]),str(times[-1]),"step counts",np.unique(np.diff(t[:]),return_counts=True),flush=True)
+                          print("Sample",v[(0,)*v.ndim],flush=True)
+                      for v in ds.variables.values():
+                          if hasattr(v,"grid_mapping_name"):
+                              print("Projection",{k:str(v.getncattr(k)) for k in v.ncattrs()},flush=True)
+              except Exception as e:
+                  print("OPeNDAP error:",repr(e),flush=True)
+          PY
