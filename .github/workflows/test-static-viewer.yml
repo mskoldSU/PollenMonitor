@@ -1,0 +1,58 @@
+name: Test deployed static viewer
+on:
+  push:
+    paths:
+      - '.github/workflows/test-static-viewer.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          npm install playwright
+          npx playwright install --with-deps chromium
+      - name: Test deployed manifests and browser
+        run: |
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright';
+          const url='https://mskoldsu.github.io/PollenMonitor/';
+          for(const region of ['regional','europe']){
+            const res=await fetch(url+'forecast/'+region+'/manifest.json',{cache:'no-store'});
+            console.log('Manifest',region,res.status,res.headers.get('content-type'));
+            if(res.ok) {
+              const m=await res.json();
+              console.log('Manifest metadata',m.region,m.format,m.times.length,m.generated);
+              const tile=await fetch(url+'forecast/'+region+'/ALDER_m22/0_0.bin.gz');
+              const b=Buffer.from(await tile.arrayBuffer());
+              console.log('Tile',region,tile.status,Object.fromEntries(tile.headers),b.length,b.subarray(0,8).toString('hex'));
+            }
+          }
+          const browser=await chromium.launch();
+          const page=await browser.newPage();
+          page.on('console',m=>console.log('console',m.type(),m.text()));
+          page.on('pageerror',e=>console.log('pageerror',e.message));
+          page.on('requestfailed',r=>console.log('request failed',r.url(),r.failure()));
+          page.on('response',r=>{if(r.url().includes('/forecast/'))console.log('response',r.status(),r.url());});
+          let failed=false;
+          try{
+            await page.goto(url+'?smoke='+Date.now(),{waitUntil:'domcontentloaded'});
+            await page.locator('#dataSource').waitFor({timeout:15000});
+            for(const region of ['regional','europe']){
+              if(region==='europe')await page.selectOption('#region',region);
+              for(const taxon of ['ALDER_m22','BIRCH_m22','HAZEL_m23']){
+                await page.selectOption('#taxon',taxon);
+                await page.waitForFunction(()=>/Daily SILAM run|Static unavailable|Live query failed/.test(document.querySelector('#status').textContent),{},{timeout:55000}).catch(()=>{});
+                const status=await page.locator('#status').innerText();
+                console.log('Viewer',region,taxon,status);
+                if(!status.includes('Daily SILAM run'))failed=true;
+              }
+            }
+          }finally{await browser.close();}
+          if(failed)process.exitCode=1;
+          JS
