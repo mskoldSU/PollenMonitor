@@ -1,0 +1,50 @@
+name: Validate operational Corylus M7 model
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'model-corylus-m7-v1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch versioned fitted model
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release download model-corylus-m7-v1 --pattern corylusM7.rds
+          echo '70dfbc772c6900a7ec6ec3d5a4da1e5ba1ab3c864314a12f10dc2de01777a1a6  corylusM7.rds' | sha256sum --check
+      - name: Install R and mgcv
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends r-base r-cran-mgcv
+      - name: Validate fitted model and predictor ranges
+        shell: bash
+        run: |
+          Rscript --vanilla - <<'RS' | tee model-validation.txt
+          library(mgcv)
+          fit <- readRDS("corylusM7.rds")
+          vars <- c("gdd0_jan1","temp","vpd")
+          stopifnot(inherits(fit,"gam"), family(fit)$family=="binomial",
+                    family(fit)$link=="cloglog",
+                    setequal(all.vars(formula(fit))[-1L], vars),
+                    all(vars %in% names(fit$model)))
+          print(formula(fit))
+          print(sessionInfo())
+          print(vapply(fit$model[vars], quantile, numeric(5),
+                       probs=c(0,.01,.5,.99,1), na.rm=TRUE))
+          ix <- unique(round(seq(1,nrow(fit$model),length.out=min(1000,nrow(fit$model)))))
+          eta <- predict(fit,newdata=fit$model[ix,vars,drop=FALSE],type="link")
+          h <- predict(fit,newdata=fit$model[ix,vars,drop=FALSE],type="response")
+          stopifnot(all(is.finite(eta)), all(is.finite(h)), all(h>=0 & h<=1),
+                    max(abs(h - (-expm1(-exp(eta))))) < 1e-8)
+          cat("Corylus M7 validated: complementary log-log, three covariates.\n")
+          RS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: corylus-model-validation
+          path: model-validation.txt
