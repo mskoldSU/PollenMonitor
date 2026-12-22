@@ -45,10 +45,14 @@ jobs:
             await page.goto(url+'?smoke='+Date.now(),{waitUntil:'domcontentloaded'});
             await page.locator('#dataSource').waitFor({timeout:15000});
             for(const region of ['regional','europe']){
-              if(region==='europe')await page.selectOption('#region',region);
+              if(region==='europe'){
+                await page.selectOption('#region',region);
+                await page.waitForFunction(()=>!document.querySelector('#region').disabled &&
+                  document.querySelector('#modelName').textContent.startsWith('Europe'));
+              }
               for(const taxon of ['ALDER_m22','BIRCH_m22','HAZEL_m23']){
                 await page.selectOption('#taxon',taxon);
-                await page.waitForFunction(()=>/Daily SILAM run|Static unavailable|Live query failed/.test(document.querySelector('#status').textContent),{},{timeout:55000}).catch(()=>{});
+                await page.waitForFunction(()=>/Daily SILAM run|Static unavailable|Live query failed/.test(document.querySelector('#status').textContent),null,{timeout:55000});
                 const status=await page.locator('#status').innerText();
                 console.log('Viewer',region,taxon,status);
                 if(!status.includes('Daily SILAM run'))failed=true;
