@@ -28,7 +28,8 @@ jobs:
             if(res.ok) {
               const m=await res.json();
               console.log('Manifest metadata',m.region,m.format,m.times.length,m.generated);
-              const tile=await fetch(url+'forecast/'+region+'/ALDER_m22/0_0.bin.gz');
+              const tile=await fetch(url+'forecast/'+region+'/ALDER_m22/0_0'+(m.block_hours?'_0':'')+'.bin.gz');
+              if(!tile.ok)throw Error("Missing snapshot tile");
               const b=Buffer.from(await tile.arrayBuffer());
               console.log('Tile',region,tile.status,Object.fromEntries(tile.headers),b.length,b.subarray(0,8).toString('hex'));
             }
@@ -52,6 +53,47 @@ jobs:
                 console.log('Viewer',region,taxon,status);
                 if(!status.includes('Daily SILAM run'))failed=true;
               }
+            }
+            // On push, the previous Pages version may still be serving.
+            if(await page.locator('#layer').count() || process.env.GITHUB_EVENT_NAME==='workflow_dispatch'){
+              const check=(condition,message)=>{if(!condition)throw Error(message);};
+              const ready=()=>page.waitForFunction(()=>document.querySelector('#mapValue').textContent.startsWith('Selected cell'));
+              await page.selectOption('#layer','onset');
+              await page.waitForFunction(()=>document.querySelector('#layerInfo').textContent.includes('Europe'));
+              await page.selectOption('#region','regional');
+              await page.selectOption('#taxon','ALDER_m22');
+              await page.waitForFunction(()=>document.querySelector('#onsetInfo').textContent.includes('Alder'));
+              for(const taxon of ['BIRCH_m22','HAZEL_m23']){
+                await page.selectOption('#taxon',taxon);
+                await page.selectOption('#layer','habitat');
+                await ready();
+                check(await page.isHidden('#layerTime'),'Static habitat has a date selector');
+                await page.waitForFunction(()=>document.querySelector('#onsetChart').data?.length);
+                const values=await page.evaluate(()=>document.querySelector('#onsetChart').data[0].y);
+                check(values.every(v=>Number.isFinite(v)&&v>=0&&v<=1),'Invalid onset curve');
+                await page.selectOption('#layer','onset');
+                await ready();
+                const dates=await page.locator('#layerTime option').allTextContents();
+                check(dates.length===values.length,'Onset coverage differs');
+                if(dates.every(d=>d.slice(5,7)==='12'))check(values.every(v=>v===0),'December onset must be zero');
+                for(const [kind,trace] of [['heat',1],['left',2]]){
+                  await page.selectOption('#layer',kind);
+                  await ready();
+                  await page.selectOption('#layerTime',{index:14});
+                  await ready();
+                  await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Daily SILAM run'));
+                  const expected=await page.evaluate(i=>document.querySelector('#chart').data[i].y[14],trace);
+                  const text=await page.innerText('#mapValue');
+                  const actual=parseFloat(text.split('·')[1]);
+                  check(Math.abs(actual-expected)<Math.max(.006,Math.abs(expected)*1e-5),'Map and series disagree '+text);
+                  check(await page.isVisible('#onsetChart'),'Layer hid the onset chart');
+                }
+                await page.click('#refresh');
+                await ready();
+              }
+              await page.locator('#map').click({position:{x:200,y:280}});
+              await ready();
+              console.log('Layer and point checks passed');
             }
           }finally{await browser.close();}
           if(failed)process.exitCode=1;

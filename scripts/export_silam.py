@@ -12,6 +12,7 @@ import netCDF4 as nc
 from benchmark_silam import latest, TAXA, TILE
 from archive_weather import daily_weather
 
+BLOCK = 12
 EXPECTED = {"regional": (750,800,26.7,15), "europe": (549,459,30,0)}
 PREFIXES = ("cnc_", "heatsum_", "poll_left_")
 
@@ -55,6 +56,7 @@ def export(region, work, dest, weather_dest=None, forecast_weather_dest=None):
                 daily_weather(ds, region, url, weather_dest, td, yd, xd, dates, projection)
             # One tile per taxon keeps downloads small. All three series remain hourly.
             units={}
+            ranges={}
             tiles=[]
             for taxon in TAXA:
                 fields=[]
@@ -76,24 +78,27 @@ def export(region, work, dest, weather_dest=None, forecast_weather_dest=None):
                     a=np.transpose(a,[kept.index(d) for d in (td,yd,xd)])
                     assert a.shape==(len(dates),ny,nx) and np.isfinite(a).any(),name
                     fields.append(a)
+                    if prefix=="heatsum_":
+                        ranges[name]=[float(np.nanmin(a)),float(np.nanmax(a))]
                     units[name]=getattr(v,"units","")
                 folder=dest/taxon
                 folder.mkdir(exist_ok=True)
                 for j in range(0,ny,TILE):
                     for i in range(0,nx,TILE):
-                        out=folder/f"{j//TILE}_{i//TILE}.bin.gz"
-                        raw=b"".join(np.ascontiguousarray(a[:,j:j+TILE,i:i+TILE],dtype="<f4").tobytes() for a in fields)
-                        with gzip.open(out,"wb",compresslevel=6) as f:
-                            f.write(raw)
-                        # Verify byte-exact round trip, including NaNs.
-                        with gzip.open(out,"rb") as f:
-                            assert f.read()==raw
-                        tiles.append(out.stat().st_size)
+                        for start_hour in range(0,len(dates),BLOCK):
+                            out=folder/f"{j//TILE}_{i//TILE}_{start_hour}.bin.gz"
+                            hours=slice(start_hour,start_hour+BLOCK)
+                            raw=b"".join(np.ascontiguousarray(a[hours,j:j+TILE,i:i+TILE],dtype="<f4").tobytes() for a in fields)
+                            with gzip.open(out,"wb",compresslevel=6) as f:
+                                f.write(raw)
+                            with gzip.open(out,"rb") as f:
+                                assert f.read()==raw
+                            tiles.append(out.stat().st_size)
                 del fields,a
-            meta=dict(format="silam-f32-gzip-v1",region=region,source=url,
+            meta=dict(format="silam-f32-gzip-v2",region=region,source=url,
                       generated=datetime.now(timezone.utc).isoformat(),
                       nx=nx,ny=ny,x0=float(x[0]),y0=float(y[0]),dx=float(dx),dy=float(dy),
-                      projection=projection,tile_size=TILE,times=timestamps,
+                      projection=projection,tile_size=TILE,block_hours=BLOCK,ranges=ranges,times=timestamps,
                       variables=list(PREFIXES),taxa=list(TAXA),units=units,
                       download_bytes=download_bytes,download_seconds=round(download_seconds,2),
                       compressed_bytes=sum(tiles),tile_count=len(tiles),

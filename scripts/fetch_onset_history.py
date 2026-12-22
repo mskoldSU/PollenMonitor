@@ -7,12 +7,11 @@ start=datetime.date(season-1,11,1)
 end=first-datetime.timedelta(days=1)
 pattern="regional*.nc"
 if sys.argv[3:]==["hazel"]:
-    start=datetime.date.fromisoformat(forecast["last"]).replace(month=1,day=1)
-    if first>=start+datetime.timedelta(days=100):
-        print("Outside hazel season")
-        sys.exit(0)
+    start=datetime.date(season,1,1)
     pattern="regional-????-??-??.nc"
-    Path(sys.argv[2],"hazel-active").touch()
+    end=min(end,start+datetime.timedelta(days=99))
+else:
+    end=min(end,datetime.date(season,1,1)+datetime.timedelta(days=299))
 cursor=start
 while cursor<=end:
     tag=f"weather-{cursor:%Y-%m}"

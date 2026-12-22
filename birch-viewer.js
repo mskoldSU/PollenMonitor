@@ -1,136 +1,253 @@
-/* Regional phenology: daily native-grid raster and selected-point forecast. */
-window.initPhenologyViewer=function(species,{map,region,point,rotate,domain,refreshBase,disablePresence}){
- const hazel=species==='hazel',title=hazel?'Hazel':'Birch';
- const $=suffix=>document.getElementById(species+suffix);
- const toggle=$('Toggle'),controls=$('Controls'),date=$('Date'),info=$('Info'),panel=$('Panel');
- let manifest=null,loading=null,buffers=new Map(),values=null,revision=0,pointRevision=0;
- let mask=null,maskLoading=null;
- const root='./forecast/'+species+'/';
+'use strict';
+// Share in-flight requests between point charts and projected Leaflet tiles.
+const forecastCache=new Map();
+function clearForecastCache(){forecastCache.clear();}
+function cached(key,load){
+ const hit=forecastCache.get(key);
+ if(hit){forecastCache.delete(key);forecastCache.set(key,hit);return hit;}
+ const pending=load().catch(error=>{
+  if(forecastCache.get(key)===pending)forecastCache.delete(key);
+  throw error;
+ });
+ forecastCache.set(key,pending);
+ if(forecastCache.size>200)forecastCache.delete(forecastCache.keys().next().value);
+ return pending;
+}
+function manifest(key){
+ const url='./forecast/'+key+'/manifest.json';
+ return cached(url,async()=>{
+  const response=await fetch(url,{cache:'no-cache'});
+  if(!response.ok)throw Error('Snapshot unavailable (HTTP '+response.status+')');
+  const m=await response.json();
+  if(key==='birch'||key==='hazel'){
+   if(m.species!==key||m.variable!=='cumprob'||!m.days?.length)throw Error('Invalid onset forecast');
+  }else{
+   const [pole,lon,nx,ny]=key==='regional'?[26.7,15,750,800]:[30,0,549,459];
+   if(m.format!=='silam-f32-gzip-v2'||m.region!==key||!m.times.length||!(m.block_hours>0)||
+      m.nx!==nx||m.ny!==ny||Math.abs(m.projection.pole-pole)>1e-5||Math.abs(m.projection.centralLon-lon)>1e-5||
+      m.variables.join(',')!=='cnc_,heatsum_,poll_left_')throw Error('Invalid hourly snapshot');
+  }
+  return m;
+ });
+}
+function floats(url,count){
+ return cached(url,async()=>{
+  const response=await fetch(url);
+  if(!response.ok)throw Error('Grid unavailable (HTTP '+response.status+')');
+  let buffer=await response.arrayBuffer();
+  const bytes=new Uint8Array(buffer);
+  if(bytes[0]===31&&bytes[1]===139)
+   buffer=await new Response(new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  if(buffer.byteLength!==count*4)throw Error('Invalid grid length');
+  return new DataView(buffer);
+ });
+}
+function cell(m,x,y){
+ const col=Math.round((x-m.x0)/m.dx),row=Math.round((y-m.y0)/m.dy);
+ return col<0||col>=m.nx||row<0||row>=m.ny?-1:row*m.nx+col;
+}
+function tileKey(m,k){
+ const t=m.tile_size;
+ return Math.floor(k/m.nx/t)+'_'+Math.floor(k%m.nx/t);
+}
+async function hourlyTile(m,taxon,key,index){
+ const [ty,tx]=key.split('_').map(Number),t=m.tile_size;
+ const w=Math.min(t,m.nx-tx*t),h=Math.min(t,m.ny-ty*t);
+ const start=index-index%m.block_hours,n=Math.min(m.block_hours,m.times.length-start);
+ const url='./forecast/'+m.region+'/'+taxon+'/'+key+'_'+start+'.bin.gz?v='+encodeURIComponent(m.generated);
+ const grid=await floats(url,3*n*w*h);
+ return (k,i,v)=>{
+  const offset=(v*n+i-start)*w*h+Math.floor(k/m.nx)%t*w+(k%m.nx)%t;
+  const value=grid.getFloat32(offset*4,true);
+  return Number.isFinite(value)?value:null;
+ };
+}
+async function staticRows(key,taxon,p,signal){
+ const m=await manifest(key);
+ signal.throwIfAborted();
+ const rad=Math.PI/180,a=(p.lng-m.projection.centralLon)*rad,b=p.lat*rad;
+ const sp=Math.sin(m.projection.pole*rad),cp=Math.cos(m.projection.pole*rad);
+ const k=cell(m,Math.atan2(Math.cos(b)*Math.sin(a),cp*Math.sin(b)+sp*Math.cos(b)*Math.cos(a))/rad,
+  Math.asin(Math.max(-1,Math.min(1,sp*Math.sin(b)-cp*Math.cos(b)*Math.cos(a))))/rad);
+ if(k<0)throw Error('Point outside snapshot grid');
+ const blocks=await Promise.all(Array.from({length:Math.ceil(m.times.length/m.block_hours)},
+  (_,i)=>hourlyTile(m,taxon,tileKey(m,k),i*m.block_hours)));
+ signal.throwIfAborted();
+ const rows=m.times.map((time,i)=>[Date.parse(time),...[0,1,2].map(v=>blocks[Math.floor(i/m.block_hours)](k,i,v))]);
+ return {rows,source:'Daily SILAM run · published '+m.generated.slice(0,16).replace('T',' ')+' UTC'};
+}
+
+function initLayers({map,rotate,domain,loadSnapshot,region,point}){
+ const layer=$('layer'),time=$('layerTime'),info=$('layerInfo'),chart=$('onsetChart');
  const palette=[[36,65,123],[42,133,156],[108,182,117],[237,204,82],[192,89,37]];
- function color(value,max){
-  const u=Math.max(0,Math.min(1,value/max))*4,i=Math.min(3,Math.floor(u)),f=u-i;
-  return palette[i].map((v,k)=>Math.round(v+(palette[i+1][k]-v)*f));
+ const missing=[116,113,128,255],absent=[0,0,0,0];
+ let raster,revision=0,seriesRevision=0,pointRevision=0,selectedTime=null,current;
+ function species(){return $('taxon').selectedOptions[0].text.toLowerCase();}
+ function unsupported(){
+  if(region()!=='regional')return 'P(onset) unavailable in Europe. Select Northern Europe.';
+  if(species()==='alder')return 'P(onset) unavailable for Alder.';
+  return '';
  }
- function maxValue(){return manifest.variable==='cumprob'?1:Math.max(1,...manifest.days.map(d=>d.max));}
- function label(){return manifest.variable==='cumprob'?'P('+species+' onset by date)':'Winter chilling (days)';}
- function unit(v){return manifest.variable==='cumprob'?(100*v).toFixed(1)+'%':v.toFixed(0)+' days';}
- async function meta(){
-  if(manifest)return manifest;
-  if(!loading)loading=(async()=>{
-   const r=await fetch(root+'manifest.json',{cache:'no-cache'});
-   if(!r.ok)throw Error(hazel?'Hazel forecast unavailable. The provisional season covers days 1–100 only.':'Birch data unavailable (HTTP '+r.status+')');
-   const m=await r.json();
-   if(m.format!==species+'-grid-f32-gzip-v1'||m.nx!==750||m.ny!==800||!m.days.length||
-      !(hazel?['cumprob']:['chill_days','cumprob']).includes(m.variable)||m.projection.pole!==26.7||m.projection.centralLon!==15)throw Error('Unexpected '+species+' manifest');
-   manifest=m;
-   date.replaceChildren(...m.days.map((d,i)=>new Option(d.date,String(i))));
-   date.selectedIndex=0;
-   $('Title').textContent=label();
-   return m;
-  })().finally(()=>{loading=null;});
-  return loading;
+ function sourceMask(s,taxon){
+  const packed=atob(s.taxa[taxon].data);
+  if(packed.length!==Math.ceil(s.nx*s.ny/4))throw Error('Invalid habitat mask');
+  return k=>k<0?2:(packed.charCodeAt(k>>2)>>(2*(k&3)))&3;
  }
- async function load(i){
-  const m=await meta(),d=m.days[i],key=m.generated+'/'+d.file;
-  if(!buffers.has(key)){
-   const promise=(async()=>{
-    const r=await fetch(root+d.file+'?v='+encodeURIComponent(m.generated));
-    if(!r.ok)throw Error(title+' grid HTTP '+r.status);
-    let b=await r.arrayBuffer();
-    const u=new Uint8Array(b);
-    if(u[0]===31&&u[1]===139)b=await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-    if(b.byteLength!==4*m.nx*m.ny)throw Error('Invalid '+species+' grid size');
-    return new DataView(b);
-   })().catch(e=>{buffers.delete(key);throw e;});
-   buffers.set(key,promise);
+ async function onset(name,taxon){
+  const [m,s]=await Promise.all([manifest(name),loadSnapshot('regional')]);
+  for(const key of ['nx','ny','x0','y0','dx','dy']){
+   const scale=key==='dx'?m.nx:key==='dy'?m.ny:1;
+   if(!(Math.abs(s[key]-m[key])*scale<1e-5))throw Error('Onset grid and habitat mask differ');
   }
-  return buffers.get(key);
+  return {m,mask:sourceMask(s,taxon)};
  }
- async function loadMask(m){
-  if(!maskLoading&&!mask)maskLoading=(async()=>{
-   const r=await fetch('./source-mask.json',{cache:'no-cache'});
-   if(!r.ok)throw Error(title+' presence mask HTTP '+r.status);
-   const s=await r.json();
-   if(s.nx!==750||s.ny!==800||!s.dataset?.includes('/silam_regional_pollen_v6_1/')||
-      s.encoding!=='2-bit little-endian, row-major y,x; 0=zero, 1=positive, 2=missing')throw Error('Unexpected '+species+' presence mask');
-   const packed=atob(s.taxa[hazel?'HAZEL_m23':'BIRCH_m22'].data);
-   if(packed.length!==Math.ceil(s.nx*s.ny/4))throw Error('Invalid '+species+' presence mask size');
-   return {s,packed};
-  })().then(v=>{mask=v;return v;}).finally(()=>{maskLoading=null;});
-  const v=mask||await maskLoading,s=v.s;
-  if(s.nx!==m.nx||s.ny!==m.ny||
-     Math.abs(s.x0-m.x0)>1e-5||Math.abs(s.y0-m.y0)>1e-5||
-     Math.abs(s.dx-m.dx)*m.nx>1e-5||Math.abs(s.dy-m.dy)*m.ny>1e-5)throw Error(title+' presence mask grid mismatch');
-  return v;
+ async function probability(m,d){
+  if(d.state==='pre-risk'&&d.value===0)return ()=>0;
+  if(!d.file)throw Error('Onset prediction unavailable for '+d.date);
+  const grid=await floats('./forecast/'+m.species+'/'+d.file+'?v='+encodeURIComponent(m.generated),m.nx*m.ny);
+  return k=>grid.getFloat32(k*4,true);
  }
- function present(k){
-  return !!mask&&k>=0&&((mask.packed.charCodeAt(k>>2)>>(2*(k&3)))&3)===1;
+ async function series(){
+  const id=++seriesRevision,name=species(),taxon=$('taxon').value,msg=$('onsetInfo');
+  $('onsetTitle').textContent=$('taxon').selectedOptions[0].text+' · cumulative P(onset)';
+  Plotly.purge(chart);chart.hidden=true;
+  msg.textContent=unsupported()||'Loading onset forecast…';
+  if(unsupported())return;
+  try{
+   const {m,mask}=await onset(name,taxon);
+   if(id!==seriesRevision)return;
+   const k=cell(m,...rotate(point().lat,point().lng));
+   if(mask(k)!==1){msg.textContent=mask(k)===0?'No inferred '+name+' source at this cell.':'Habitat data missing at this cell.';return;}
+   const y=await Promise.all(m.days.map(async d=>{
+    try{return (await probability(m,d))(k);}catch{return null;}
+   }));
+   if(id!==seriesRevision)return;
+   if(y.every(v=>v===null))throw Error('No daily predictions available');
+   const notes=['Experimental M7 · archived and combined SILAM forecasts · UTC',
+    name==='hazel'?'Geographically unvalidated · provisional days 1–100':'Validated in Sweden only · days 60–300'];
+   if(m.days.some(d=>d.state==='pre-risk'))notes.push('Zero before the risk period');
+   if(m.days.some(d=>d.state==='held'))notes.push('Final probability held after the risk period');
+   if(y.includes(null))notes.push('Unavailable on '+m.days.filter((_,i)=>y[i]===null).map(d=>d.date).join(', '));
+   msg.textContent=notes.join(' · ');
+   chart.hidden=false;
+   Plotly.react(chart,[{x:m.days.map(d=>d.date),y,type:'scatter',mode:'lines+markers',connectgaps:false,
+    line:{color:'#286c83'},hovertemplate:'%{x}<br>%{y:.2%}<extra></extra>'}],
+    {margin:{l:55,r:20,t:12,b:42},xaxis:{type:'date',dtick:86400000,tickformat:'%d %b',title:'Date (UTC)'},
+     yaxis:{range:[0,1],tickformat:'.0%',fixedrange:true},showlegend:false},{responsive:true,displaylogo:false});
+  }catch(e){if(id===seriesRevision)msg.textContent='P(onset) unavailable. '+e.message;}
  }
- function cell(p){
-  const [x,y]=rotate(p.lat,p.lng),m=manifest;
-  const col=Math.round((x-m.x0)/m.dx),row=Math.round((y-m.y0)/m.dy);
-  return col<0||col>=m.nx||row<0||row>=m.ny?-1:row*m.nx+col;
+ function color(v,min,max){
+  const u=Math.max(0,Math.min(1,(v-min)/(max-min||1)))*4,i=Math.min(3,Math.floor(u)),f=u-i;
+  return [...palette[i].map((c,k)=>Math.round(c+(palette[i+1][k]-c)*f)),255];
  }
- map.createPane(species+'Pane');const pane=map.getPane(species+'Pane');pane.style.zIndex=350;pane.style.pointerEvents='none';
- const Raster=L.GridLayer.extend({createTile(coords){
-  const t=document.createElement('canvas'),s=this.getTileSize().x;t.width=t.height=s;
-  const ctx=t.getContext('2d'),im=ctx.createImageData(s,s),origin=coords.scaleBy(this.getTileSize()).add([.5,.5]);
-  if(!values||!manifest||!mask)return t;
-  const max=maxValue(),lons=Array.from({length:s},(_,i)=>map.unproject(origin.add([i,0]),coords.z).lng);
-  for(let j=0;j<s;j++){
-   const lat=map.unproject(origin.add([0,j]),coords.z).lat;
-   for(let i=0;i<s;i++){
-    const k=cell({lat,lng:lons[i]});if(!present(k))continue;
-    const v=values.getFloat32(k*4,true);if(!Number.isFinite(v))continue;
-    const c=color(v,max),p=4*(j*s+i);im.data[p]=c[0];im.data[p+1]=c[1];im.data[p+2]=c[2];im.data[p+3]=255;
+ function paint(state,k,get){
+  if(state.mask){
+   const code=state.mask(k);
+   if(code!==1)return code===0?absent:missing;
+   if(state.kind==='habitat')return [0,131,82,255];
+  }
+  const v=get(k);
+  return v===null?missing:color(v,state.min,state.max);
+ }
+ // Group pixels by native data tile. Only load blocks intersecting the viewport.
+ function makeRaster(state){
+  const {m,id}=state;
+  const Grid=L.GridLayer.extend({createTile(coords,done){
+   const canvas=document.createElement('canvas'),size=this.getTileSize().x;
+   canvas.width=canvas.height=size;
+   const ctx=canvas.getContext('2d'),image=ctx.createImageData(size,size);
+   const origin=coords.scaleBy(this.getTileSize()).add([.5,.5]);
+   const lons=Array.from({length:size},(_,i)=>map.unproject(origin.add([i,0]),coords.z).lng);
+   const groups=new Map();
+   for(let j=0;j<size;j++){
+    const lat=map.unproject(origin.add([0,j]),coords.z).lat;
+    for(let i=0;i<size;i++){
+     const k=cell(m,...rotate(lat,lons[i]));
+     if(k<0)continue;
+     const key=state.hourly?tileKey(m,k):'';
+     if(!groups.has(key))groups.set(key,[]);
+     groups.get(key).push(k,4*(j*size+i));
+    }
    }
+   Promise.all([...groups].map(async([key,pixels])=>{
+    let get;
+    try{get=await state.load(key);}
+    catch(e){if(id===revision)info.textContent=state.description+' · Some tiles unavailable';get=()=>null;}
+    if(id!==revision)return;
+    for(let i=0;i<pixels.length;i+=2)image.data.set(paint(state,pixels[i],get),pixels[i+1]);
+   })).then(()=>{if(id===revision){ctx.putImageData(image,0,0);done(null,canvas);}});
+   return canvas;
+  }});
+  return new Grid({pane:'pollenPresencePane',opacity:.65,noWrap:true,bounds:domain.getBounds().pad(.01)});
+ }
+ async function readout(){
+  const state=current,id=++pointRevision,el=$('mapValue');
+  el.textContent='';
+  if(!state)return;
+  const {m,mask}=state,k=cell(m,...rotate(point().lat,point().lng));
+  let label='Missing';
+  if(k>=0){
+   if(mask&&mask(k)!==1)label=mask(k)===0?'No inferred source':'Missing habitat data';
+   else if(state.kind==='habitat')label='Inferred source';
+   else try{
+    const v=(await state.load(tileKey(m,k)))(k);
+    if(v!==null)label=state.format(v);
+   }catch{label='Unavailable';}
   }
-  ctx.putImageData(im,0,0);return t;
- }});
- const raster=new Raster({pane:species+'Pane',opacity:.65,noWrap:true});
+  if(id===pointRevision&&state===current)el.textContent='Selected cell · '+label;
+ }
+ function clear(){
+  ++revision;raster?.remove();current=null;
+  $('mapValue').textContent='';$('legend').textContent='';$('scale').hidden=true;
+  $('timeControl').hidden=true;time.replaceChildren();
+ }
+ function choose(times){
+  const target=selectedTime??Date.parse(times[0]);
+  const index=times.reduce((best,t,i)=>Math.abs(Date.parse(t)-target)<Math.abs(Date.parse(times[best])-target)?i:best,0);
+  time.replaceChildren(...times.map(t=>new Option(t.slice(0,16).replace('T',' '),t)));
+  time.selectedIndex=index;selectedTime=Date.parse(times[index]);$('timeControl').hidden=false;
+  return index;
+ }
  async function show(){
-  const id=++revision;++pointRevision;raster.remove();values=null;
-  controls.hidden=!toggle.checked||region()!=='regional';panel.hidden=controls.hidden;
-  if(controls.hidden){refreshBase();return;}
-  refreshBase();info.textContent='Loading '+species+' phenology…';
+  clear();
+  const id=revision,kind=layer.value,key=region(),taxon=$('taxon').value,name=species();
+  const state={kind,id,min:0,max:1,load:()=>null};
+  info.textContent='Loading layer…';
   try{
-   const m=await meta();if(id!==revision)return;
-   const i=Number(date.value)||0,[grid]=await Promise.all([load(i),loadMask(m)]);if(id!==revision)return;
-   values=grid;raster.options.bounds=domain().pad(.01);raster.addTo(map);
-   const max=maxValue();
-   $('Scale').style.background='linear-gradient(to right,'+palette.map(c=>'rgb('+c.join(',')+')').join(',')+')';
-   $('ScaleMin').textContent=unit(0);$('ScaleMax').textContent=unit(max);
-   const source=m.first_forecast_date>m.days[0].date.slice(0,4)+'-01-01'
-    ? 'Daily SILAM forecast archives from Jan 1, then combined regional and European forecasts from '+m.first_forecast_date+'.'
-    : 'Combined regional and European SILAM forecasts from Jan 1.';
-   info.textContent=hazel
-    ? label()+' · '+m.days[i].date+' UTC · Inferred hazel sources only. Experimental and geographically unvalidated. Provisional days 1–100. '+source
-    : label()+' · '+m.days[i].date+' UTC · Inferred '+species+'-source presence only · Experimental; geographic validation Sweden only.';
-   updatePoint();
-  }catch(e){if(id===revision){info.textContent=e.message;Plotly.purge(species+'Chart');}}
- }
- async function updatePoint(){
-  const id=++pointRevision;
-  if(!toggle.checked||region()!=='regional')return;
-  try{
-   const m=await meta(),p=point(),k=cell(p);
-   if(k<0)throw Error('Selected point outside '+species+' grid');
-   await loadMask(m);
-   if(id!==pointRevision||!toggle.checked||region()!=='regional')return;
-   if(!present(k)){
-    Plotly.purge(species+'Chart');
-    $('Chart').textContent='No inferred '+species+' source at the selected grid cell.';
-    return;
+   if(kind==='habitat'){
+    const s=await loadSnapshot(key);
+    if(id!==revision)return;
+    state.m=s;state.mask=sourceMask(s,taxon);
+    state.description='Static SILAM habitat mask · '+s.timestamp;
+    $('legend').textContent='Green · inferred source   /   Clear · no inferred source   /   Grey · missing';
+   }else if(kind==='onset'){
+    if(unsupported()){info.textContent=unsupported();return;}
+    const {m,mask}=await onset(name,taxon);
+    if(id!==revision)return;
+    const d=m.days[choose(m.days.map(d=>d.date))];
+    const get=await probability(m,d);
+    if(id!==revision)return;
+    Object.assign(state,{m,mask,load:()=>get,format:v=>(100*v).toFixed(2)+'%',
+     description:'Daily M7 snapshot · '+d.date+' UTC'+(d.state==='held'?' · Held at '+d.target:'')});
+   }else{
+    const m=await manifest(key);
+    if(id!==revision)return;
+    const index=choose(m.times),v=kind==='heat'?1:2,field=m.variables[v]+'POLLEN_'+taxon;
+    const unit=m.units[field],percent=v===2&&unit==='1';
+    if(v===1)[state.min,state.max]=m.ranges[field];
+    Object.assign(state,{m,hourly:true,description:'Daily SILAM snapshot · '+time.selectedOptions[0].text+' UTC',
+     format:z=>percent?(z*100).toFixed(2)+'%':Number(z.toPrecision(6))+' '+unit,
+     load:async key=>{const get=await hourlyTile(m,taxon,key,index);return k=>get(k,index,v);}});
    }
-   const grids=await Promise.all(m.days.map((_,i)=>load(i)));
-   if(id!==pointRevision||!toggle.checked||region()!=='regional')return;
-   const ys=grids.map(g=>g.getFloat32(k*4,true)),prob=m.variable==='cumprob';
-   if(!$('Chart')._fullLayout)$('Chart').textContent='';
-   Plotly.react(species+'Chart',[{x:m.days.map(d=>d.date),y:ys,type:'scatter',mode:'lines+markers',line:{color:'#286c83'},hovertemplate:'%{x}<br>%{y:'+ (prob?'.1%':'.0f')+'}<extra></extra>'}],
-    {margin:{l:65,r:15,t:15,b:45},xaxis:{type:'date',title:'Date (UTC)',tickformat:'%d %b',dtick:86400000},yaxis:{title:label(),...(prob?{range:[0,1],tickformat:'.0%'}:{rangemode:'tozero'})},shapes:[{type:'line',xref:'x',yref:'paper',x0:m.days[Number(date.value)||0].date,x1:m.days[Number(date.value)||0].date,y0:0,y1:1,line:{dash:'dot',color:'#777'}}],showlegend:false},{responsive:true,displaylogo:false});
-  }catch(e){if(id===pointRevision)info.textContent=e.message;}
+   if(kind!=='habitat'){
+    $('legend').textContent=state.format(state.min)+' — '+state.format(state.max)+' · Grey = missing'+(state.mask?' · Clear = no inferred source':'');
+    $('scale').hidden=state.min===state.max;
+   }
+   current=state;info.textContent=state.description;
+   raster=makeRaster(state).addTo(map);readout();
+  }catch(e){if(id===revision)info.textContent='Layer unavailable. '+e.message;}
  }
- toggle.addEventListener('change',()=>{if(toggle.checked)disablePresence();show();});
- date.addEventListener('change',show);
- return {updatePoint,regionChanged(){toggle.disabled=region()!=='regional';if(toggle.disabled)toggle.checked=false;show();},hide(){if(toggle.checked){toggle.checked=false;show();}},refresh(){manifest=null;buffers.clear();if(toggle.checked)show();}};
-};
+ layer.addEventListener('change',show);
+ time.addEventListener('change',()=>{selectedTime=Date.parse(time.value);show();});
+ return {show,clear,series,readout};
+}

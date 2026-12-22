@@ -4,12 +4,15 @@ Run from repository root with python scripts/test_hazel.py corylusM7.rds combine
 """
 from datetime import datetime
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
 
 import netCDF4 as nc
 import numpy as np
+
+from export_birch import prepare, export
 
 
 def write_weather(src, path, indices, first):
@@ -35,7 +38,15 @@ def replay(model, weather, root):
     result = root / "hazel-onset.nc"
     with nc.Dataset(weather) as src:
         write_weather(src, forecast, [0, 1, 2], datetime(2027, 12, 31, 12))
+        prepare(forecast, root)
+        manifest = root / "hazel" / "manifest.json"
+        days = json.loads(manifest.read_text())["days"]
+        assert [d["state"] for d in days] == ["pre-risk", "missing", "missing"]
+        assert days[0]["value"] == 0 and "value" not in days[1]
         subprocess.run(command, check=True)
+        export(root, root / "hazel")
+        days = json.loads(manifest.read_text())["days"]
+        assert [d["state"] for d in days] == ["pre-risk", "forecast", "forecast"]
         with nc.Dataset(result) as ds:
             dates = nc.num2date(ds["time"][:], ds["time"].units)
             assert [d.strftime("%Y-%m-%d") for d in dates] == ["2028-01-01", "2028-01-02"]
@@ -52,7 +63,7 @@ def replay(model, weather, root):
         with nc.Dataset(result) as ds:
             np.testing.assert_array_equal(prob, ds["cumprob"][:])
         result.unlink()
-        write_weather(src, forecast, [0], datetime(2028, 4, 10, 12))
+        write_weather(src, forecast, [0], datetime(2028, 12, 10, 12))
         subprocess.run(command, check=True)
         assert not result.exists()
 

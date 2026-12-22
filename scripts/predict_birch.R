@@ -25,11 +25,9 @@ winter_end <- as.Date(sprintf("%d-03-01",year))-1
 risk_start <- as.Date(sprintf("%d-01-01",year))+59
 risk_end <- as.Date(sprintf("%d-01-01",year))+299
 if (hazel) {
-  # Use the final forecast year so a December run can cross January 1.
-  year <- as.integer(format(last,"%Y"))
   risk_start <- as.Date(sprintf("%d-01-01",year))
   risk_end <- risk_start+99
-  if (first>risk_end) {
+  if (last<risk_start) {
     nc_close(forecast)
     message("Outside hazel risk days 1–100")
     quit(status=0)
@@ -97,11 +95,12 @@ ncatt_put(out,0,"grid_north_pole_latitude",26.7)
 ncatt_put(out,0,"grid_north_pole_longitude",-165)
 ncatt_put(out,0,"probability_definition","Unconditional probability of onset on or before date, not normalized over available forecast window")
 write_field <- function(name,a,i) ncvar_put(out,name,array(a,c(nx,ny,1)),start=c(1,1,i),count=c(nx,ny,1))
+# Avoid batch-dependent discretization when evaluating the fitted birch BAM.
 predict_eta <- function(d,fit,chunk=50000L) {
   ans <- numeric(nrow(d))
   for (i in seq.int(1L,nrow(d),by=chunk)) {
     idx <- i:min(i+chunk-1L,nrow(d))
-    ans[idx] <- as.numeric(predict(fit,newdata=d[idx,,drop=FALSE],type="link"))
+    ans[idx] <- as.numeric(predict(fit,newdata=d[idx,,drop=FALSE],type="link",discrete=FALSE))
   }
   if (any(!is.finite(ans))) stop("Nonfinite M7 predictions")
   ans
@@ -115,7 +114,7 @@ if (!hazel && winter) {
   test$doy <- rep(100L,n)
   t0 <- proc.time()[3]
   eta_test <- predict_eta(test,fit)
-  stopifnot(max(abs(eta_test[ix]-as.numeric(predict(fit,newdata=test[ix,],type="link"))))<1e-8)
+  stopifnot(max(abs(eta_test[ix]-as.numeric(predict(fit,newdata=test[ix,],type="link",discrete=FALSE))))<1e-8)
   h_test <- -expm1(-exp(eta_test))
   F_test <- -expm1(-5*exp(eta_test))
   stopifnot(all(h_test>=0 & h_test<=1),all(F_test>=h_test & F_test<=1))
@@ -152,7 +151,7 @@ for (k in seq_along(all_days)) {
   }
   beyond <- vapply(vars,function(v) mean(d[[v]]<bounds[1,v] | d[[v]]>bounds[2,v]),numeric(1))
   eta <- predict_eta(d,fit)
-  direct <- predict(fit,newdata=d[ix,],type="link")
+  direct <- predict(fit,newdata=d[ix,],type="link",discrete=FALSE)
   stopifnot(max(abs(eta[ix]-direct))<1e-8)
   H <- H+exp(eta)
   F <- -expm1(-H); h <- -expm1(-exp(eta))

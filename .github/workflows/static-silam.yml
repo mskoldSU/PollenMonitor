@@ -18,13 +18,14 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install netCDF4 numpy scipy
+      - run: python scripts/test_onset_calendar.py
       - name: Build website and forecast tiles
         run: |
           mkdir -p _site/forecast
@@ -35,12 +36,17 @@ jobs:
           python -u scripts/merge_weather_forecast.py --root _weather_forecast --dest _weather_forecast/combined.nc
           du -sh _site _site/forecast/*
           test "$(du -sb _site | cut -f1)" -lt 950000000
+      - name: Prepare daily onset calendars
+        id: calendar
+        run: python scripts/export_birch.py --weather _weather_forecast/combined.nc --dest _site/forecast >> "$GITHUB_OUTPUT"
       - name: Install phenology dependencies
+        if: steps.calendar.outputs.birch == 'true' || steps.calendar.outputs.hazel == 'true'
         continue-on-error: true
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends r-base r-cran-mgcv r-cran-ncdf4
       - name: Calculate and export birch phenology
+        if: steps.calendar.outputs.birch == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,10 +58,10 @@ jobs:
           echo 'c4d2a7927f61b1b8672ee19727c0bdffc118610702dea6113e35a89be8690140  _onset_input/M7.rds' | sha256sum --check
           python -u scripts/fetch_onset_history.py _weather_forecast/combined.json _onset_input/history
           Rscript --vanilla scripts/predict_birch.R _onset_input/M7.rds _onset_input/history _weather_forecast/combined.nc _onset_output
-          python -u scripts/export_birch.py --src _onset_output --dest _birch_site
-          mv _birch_site _site/forecast/birch
+          python scripts/export_birch.py --src _onset_output --dest _site/forecast/birch
           cat _onset_output/summary.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Calculate and export hazel onset
+        if: steps.calendar.outputs.hazel == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -64,13 +70,10 @@ jobs:
           set -euo pipefail
           mkdir -p _onset_input/history
           python scripts/fetch_onset_history.py _weather_forecast/combined.json _onset_input/history hazel
-          test -f _onset_input/history/hazel-active || exit 0
           gh release download model-corylus-m7-v1 --pattern corylusM7.rds --dir _onset_input
           echo '70dfbc772c6900a7ec6ec3d5a4da1e5ba1ab3c864314a12f10dc2de01777a1a6  _onset_input/corylusM7.rds' | sha256sum --check
           Rscript --vanilla scripts/predict_birch.R _onset_input/corylusM7.rds _onset_input/history _weather_forecast/combined.nc _hazel_output hazel
-          python scripts/export_birch.py --species hazel --src _hazel_output --dest _hazel_site
-          test "$(( $(du -sb _site | cut -f1) + $(du -sb _hazel_site | cut -f1) ))" -lt 950000000
-          mv _hazel_site _site/forecast/hazel
+          python scripts/export_birch.py --src _hazel_output --dest _site/forecast/hazel
           cat _hazel_output/summary.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Check final website size
         run: test "$(du -sb _site | cut -f1)" -lt 950000000
