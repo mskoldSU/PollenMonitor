@@ -1,0 +1,11 @@
+file,url,sha256,bytes
+regional-25.nc4,https://thredds.silam.fmi.fi/thredds/fileServer/silam_regional_pollen_v6_1/files/SILAM-POLLEN-regional_v6_1_2026122500.nc4,2903ee5570600d4b0dafc0d129ac93b17861d710bfb5cf68630b68ee2fe96a06,1662326590
+europe-25.nc4,https://thredds.silam.fmi.fi/thredds/fileServer/silam_europe_pollen_v6_1/files/SILAM-POLLEN-europe_v6_1_2026122500.nc4,811d12944ddfabab2a6c93bc39bb91b65fc348a800c38d36af9eea53a90265bf,1691170568
+regional-26.nc4,https://thredds.silam.fmi.fi/thredds/fileServer/silam_regional_pollen_v6_1/files/SILAM-POLLEN-regional_v6_1_2026122600.nc4,0193e218fd7699daa3fd30157fc50851dd7812f8996b1555d90f7b727676a025,1592844604
+europe-26.nc4,https://thredds.silam.fmi.fi/thredds/fileServer/silam_europe_pollen_v6_1/files/SILAM-POLLEN-europe_v6_1_2026122600.nc4,bb63826077344d9b9beca2a226cd1f3e539e397233af690fae4522240df90335,1623930213
+regional-27.nc4,https://thredds.silam.fmi.fi/thredds/fileServer/silam_regional_pollen_v6_1/files/SILAM-POLLEN-regional_v6_1_2026122700.nc4,55c25c679e5fad835d27293427c1d2f1d335dc00602d6317f495dbf76922c336,1591852661
+europe-27.nc4,https://thredds.silam.fmi.fi/thredds/fileServer/silam_europe_pollen_v6_1/files/SILAM-POLLEN-europe_v6_1_2026122700.nc4,9b46f39fb2067600282f89a5c9a6ce3aaaa89b8b51f5f816a69c4fd0e05f71ab,1565799442
+regional-28.nc4,https://thredds.silam.fmi.fi/thredds/fileServer/silam_regional_pollen_v6_1/files/SILAM-POLLEN-regional_v6_1_2026122800.nc4,a27cae5ba74e6fcf61ec5f0cf772870e7a2f1dbd567bed8c85eadedef3ee173f,1587571923
+europe-28.nc4,https://thredds.silam.fmi.fi/thredds/fileServer/silam_europe_pollen_v6_1/files/SILAM-POLLEN-europe_v6_1_2026122800.nc4,4fbec67fff60fe79d9347fd571c2c7bbb5d66ddbe396850a2c1630c5e85f46be,1547251669
+land.zip,https://naturalearth.s3.amazonaws.com/10m_physical/ne_10m_land.zip,e547d749445eaa0964aba76738090ec88f5e63c4585122170f98c67a7ea922dc,3269070
+elev.zip,https://geodata.ucdavis.edu/climate/worldclim/2_1/base/wc2.1_2.5m_elev.zip,6761259f10b4d5ac421e9949d38cc80e8f586c54bba4ef30b1f257c4475774a9,17566799
