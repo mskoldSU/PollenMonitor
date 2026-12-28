@@ -114,17 +114,22 @@ function liveWeather(key,p,pollenEnd){
  });
 }
 
+async function extensionGrid(p,snapshot){
+ const regional=snapshot?.m??{...await loadSnapshot('regional'),projection:{pole:26.7,centralLon:15}};
+ const k=snapshot?.k??cell(regional,...rotatedPoint(regional,p));
+ if(k<0)throw Error('Outside regional grid');
+ const europe=await (snapshot?manifest('europe'):loadSnapshot('europe'));
+ return {europe,center:geographicCell(regional,k)};
+}
+
 async function pointWeather(key,p,snapshot,pollenEnd){
  const base=snapshot?await weatherCell(snapshot.m,snapshot.k):await liveWeather(key,p,pollenEnd);
  if(!snapshot&&base.times.at(-1)!==pollenEnd)
   throw Error('Live pollen and weather horizons differ. Refresh to retry.');
  if(key==='europe')return base;
  try{
-  const regional=snapshot?.m??{...await loadSnapshot('regional'),projection:{pole:26.7,centralLon:15}};
-  const k=snapshot?.k??cell(regional,...rotatedPoint(regional,p));
-  if(k<0)throw Error('Outside regional grid');
-  const europe=await (snapshot?manifest('europe'):loadSnapshot('europe'));
-  return await extendWeather(base,europe,geographicCell(regional,k),
+  const {europe,center}=await extensionGrid(p,snapshot);
+  return await extendWeather(base,europe,center,
    i=>snapshot?weatherCell(europe,i):liveWeather('europe',geographicCell(europe,i),pollenEnd));
  }catch(e){return {...base,warning:'Regional hours only · '+e.message};}
 }
@@ -141,8 +146,15 @@ async function showWeather(id,key,p,snapshot,pollenEnd){
  try{
   const series=await pointWeather(key,p,snapshot,pollenEnd);
   if(id!==generation)return;
+  const rows=await withHistory(series.times.map((t,i)=>[t,...series.values[i]]),'weather',key,p);
+  if(id!==generation)return;
+  const original=series.rawValues&&new Map(series.times.map((t,i)=>[t,series.rawValues[i]]));
+  series.times=rows.map(row=>row[0]);
+  series.values=rows.map(row=>row.slice(1));
+  if(original)series.rawValues=series.times.map((t,i)=>original.get(t)??series.values[i]);
   const stamp=t=>new Date(t).toISOString().slice(0,16).replace('T',' ')+' UTC';
   let label=(snapshot?'Snapshot':'Live')+' · '+models[key].name+' run '+stamp(series.run);
+  if(series.times[0]<series.run)label+=' · Archived forecasts from '+stamp(series.times[0]);
   if(series.transition)label+=' · Dashed line marks interpolated Europe from '+stamp(series.transition)+' (run '+stamp(series.europeRun)+')';
   if(series.warning)label+=' · '+series.warning;
   const toggle=$('fadeWeather');

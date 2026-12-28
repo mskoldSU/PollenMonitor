@@ -7,6 +7,8 @@ on:
       - 'index.html'
       - 'birch-viewer.js'
       - 'weather.js'
+      - 'history.js'
+      - 'scripts/point_history.py'
       - 'scripts/export_silam.py'
       - 'scripts/hourly_weather.py'
       - 'scripts/test_hourly_weather.py'
@@ -17,6 +19,7 @@ on:
       timezone: 'Europe/Stockholm'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: static-silam-pages
   cancel-in-progress: false
@@ -36,7 +39,7 @@ jobs:
       - name: Build website and forecast tiles
         run: |
           mkdir -p _site/forecast
-          cp index.html birch-viewer.js weather.js source-mask*.json _site/
+          cp index.html birch-viewer.js weather.js history.js source-mask*.json _site/
           cp -r data _site/
           python -u scripts/export_silam.py --region regional --work "$RUNNER_TEMP/silam" --dest _site/forecast/regional --weather-dest _weather --forecast-weather-dest _weather_forecast
           python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe --forecast-weather-dest _weather_forecast
@@ -82,6 +85,10 @@ jobs:
           Rscript --vanilla scripts/predict_birch.R _onset_input/corylusM7.rds _onset_input/history _weather_forecast/combined.nc _hazel_output hazel
           python scripts/export_birch.py --src _hazel_output --dest _site/forecast/hazel
           cat _hazel_output/summary.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain available daily point forecasts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -u scripts/point_history.py _site
       - name: Check final website size
         run: du -sb _site && test "$(du -sb _site | cut -f1)" -lt 950000000
       - uses: actions/upload-pages-artifact@v3

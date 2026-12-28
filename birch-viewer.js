@@ -30,9 +30,9 @@ function manifest(key){
   return m;
  });
 }
-function binaryGrid(url,length){
+function binaryGrid(url,length,options){
  return cached(url,async()=>{
-  const response=await fetch(url);
+  const response=await fetch(url,options);
   if(!response.ok)throw Error('Grid unavailable (HTTP '+response.status+')');
   let buffer=await response.arrayBuffer();
   const bytes=new Uint8Array(buffer);
@@ -74,11 +74,86 @@ async function staticRows(key,taxon,p,signal){
  signal.throwIfAborted();
  const k=cell(m,...rotatedPoint(m,p));
  if(k<0)throw Error('Point outside snapshot grid');
- const blocks=await Promise.all(Array.from({length:Math.ceil(m.times.length/m.block_hours)},
-  (_,i)=>hourlyTile(m,taxon,tileKey(m,k),i*m.block_hours)));
+ const rows=await pollenCell(m,taxon,k);
  signal.throwIfAborted();
- const rows=m.times.map((time,i)=>[Date.parse(time),...[0,1,2].map(v=>blocks[Math.floor(i/m.block_hours)](k,i,v))]);
  return {rows,m,k,source:'Daily SILAM run · published '+m.generated.slice(0,16).replace('T',' ')+' UTC'};
+}
+
+async function pollenCell(m,taxon,k,start=0){
+ const size=m.block_hours,first=Math.floor(start/size);
+ const blocks=await Promise.all(Array.from({length:Math.ceil(m.times.length/size)-first},
+  (_,i)=>hourlyTile(m,taxon,tileKey(m,k),(first+i)*size)));
+ return m.times.slice(start).map((time,h)=>{
+  const i=h+start,get=blocks[Math.floor(i/size)-first];
+  return [Date.parse(time),...[0,1,2].map(v=>get(k,i,v))];
+ });
+}
+
+async function livePollenCell(p,vars,signal){
+ const concentration=query(vars.slice(0,1),12.5,p,'europe');
+ const phenology=query(vars.slice(1),undefined,p,'europe');
+ const [a,b]=await Promise.all([read(concentration,signal),read(phenology,signal)]);
+ return merge(parse(a,vars.slice(0,1)),parse(b,vars.slice(1)));
+}
+
+function pollenFraction(value){
+ return Number.isFinite(value)?Math.min(1,Math.max(0,value)):null;
+}
+
+// The regional state at the last shared hour is authoritative. Transfer European
+// heat increments and proportional depletion, never a concentration offset.
+function anchorPollen(last,anchor,row){
+ const [time,concentration,heat,left]=row;
+ const heatSum=[last[2],anchor[2],heat].every(Number.isFinite)
+  ?Math.max(0,last[2]+(heat-anchor[2])):null;
+ const local=pollenFraction(last[3]),initial=pollenFraction(anchor[3]),current=pollenFraction(left);
+ let remaining=null;
+ if(local!==null&&initial!==null&&current!==null){
+  // When Europe has no stock, no depletion rate can be inferred.
+  remaining=initial===0?local:local*Math.min(1,current/initial);
+ }
+ return [time,concentration,heatSum,remaining];
+}
+
+function joinPollen(rows,cells,grids){
+ const last=rows.at(-1),start=grids[0].findIndex(row=>row[0]===last[0]);
+ if(start<0||start+1>=grids[0].length)throw Error('Missing European overlap or extension');
+ const sample=h=>{
+  const time=last[0]+h*hourMs;
+  const values=grids.map(g=>g[start+h]);
+  if(values.some(row=>row?.[0]!==time))throw Error('European timestamps differ');
+  return [time,...[1,2,3].map(v=>{
+   let sum=0;
+   for(let i=0;i<values.length;i++){
+    const n=values[i][v];
+    if(!Number.isFinite(n))return null;
+    sum+=cells[i].weight*(v===3?pollenFraction(n):n);
+   }
+   return sum;
+  })];
+ };
+ if(grids.some(g=>g.length!==grids[0].length))throw Error('European horizons differ');
+ const anchor=sample(0);
+ const extra=grids[0].slice(start+1).map((_,i)=>anchorPollen(last,anchor,sample(i+1)));
+ return {rows:rows.concat(extra),transition:extra[0][0],held:pollenFraction(anchor[3])===0&&last[3]>0};
+}
+
+async function extendPollen(rows,p,taxon,vars,snapshot,signal){
+ const {europe,center}=await extensionGrid(p,snapshot);
+ const cells=neighbors(europe,center);
+ signal.throwIfAborted();
+ const start=snapshot?europe.times.findIndex(t=>Date.parse(t)===rows.at(-1)[0]):0;
+ if(start<0)throw Error('Missing European anchor hour');
+ const grids=await Promise.all(cells.map(({k})=>snapshot
+  ?pollenCell(europe,taxon,k,start)
+  :livePollenCell(geographicCell(europe,k),vars,signal)));
+ signal.throwIfAborted();
+ const result=joinPollen(rows,cells,grids);
+ const model=snapshot?'run '+europe.times[0].slice(0,10):'live Best Time Series';
+ const from=new Date(result.transition).toISOString().slice(0,16).replace('T',' ');
+ result.note=' · Dashed line: Europe '+model+' from '+from+' UTC. Heat sum and pollen left anchored to Northern Europe.';
+ if(result.held)result.note+=' No European pollen at handover, so the regional fraction is held constant.';
+ return result;
 }
 
 function initLayers({map,rotate,domain,loadSnapshot,region,point}){
@@ -122,21 +197,24 @@ function initLayers({map,rotate,domain,loadSnapshot,region,point}){
    if(id!==seriesRevision)return;
    const k=cell(m,...rotate(point().lat,point().lng));
    if(mask(k)!==1){msg.textContent=mask(k)===0?'No inferred '+name+' source at this cell.':'Habitat data missing at this cell.';return;}
-   const y=await Promise.all(m.days.map(async d=>{
+   const forecast=await Promise.all(m.days.map(async d=>{
     try{return (await probability(m,d))(k);}catch{return null;}
    }));
    if(id!==seriesRevision)return;
+   const rows=await withHistory(m.days.map((d,i)=>[Date.parse(d.date),forecast[i]]),'onset','regional',point(),name);
+   if(id!==seriesRevision)return;
+   const x=rows.map(row=>new Date(row[0]).toISOString().slice(0,10)),y=rows.map(row=>row[1]);
    if(y.every(v=>v===null))throw Error('No daily predictions available');
    const notes=['Experimental M7 · archived and combined SILAM forecasts · UTC',
     name==='hazel'?'Geographically unvalidated · provisional days 1–100':'Validated in Sweden only · days 60–300'];
    if(m.days.some(d=>d.state==='pre-risk'))notes.push('Zero before the risk period');
    if(m.days.some(d=>d.state==='held'))notes.push('Final probability held after the risk period');
-   if(y.includes(null))notes.push('Unavailable on '+m.days.filter((_,i)=>y[i]===null).map(d=>d.date).join(', '));
+   if(y.includes(null))notes.push('Unavailable on '+x.filter((_,i)=>y[i]===null).join(', '));
    msg.textContent=notes.join(' · ');
    chart.hidden=false;
-   Plotly.react(chart,[{x:m.days.map(d=>d.date),y,type:'scatter',mode:'lines+markers',connectgaps:false,
+   Plotly.react(chart,[{x,y,type:'scatter',mode:'lines+markers',connectgaps:false,
     line:{color:'#286c83'},hovertemplate:'%{x}<br>%{y:.2%}<extra></extra>'}],
-    {margin:{l:55,r:20,t:12,b:42},xaxis:{type:'date',dtick:86400000,tickformat:'%d %b',title:'Date (UTC)'},
+    {margin:{l:55,r:20,t:12,b:42},xaxis:{type:'date',dtick:Math.ceil(x.length/7)*utcDay,tickformat:'%d %b',title:'Date (UTC)'},
      yaxis:{range:[0,1],tickformat:'.0%',fixedrange:true},showlegend:false},{responsive:true,displaylogo:false});
   }catch(e){if(id===seriesRevision)msg.textContent='P(onset) unavailable. '+e.message;}
  }

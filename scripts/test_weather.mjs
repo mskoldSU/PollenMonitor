@@ -65,3 +65,37 @@ assert.deepEqual([...faded.values[7]],[7.625,97.5,0,.5]);
 for(let i=13;i<=14;i++)assert.deepEqual(faded.values[i],faded.rawValues[i]);
 const noOverlap=await context.extendWeather(local,grid,[0,0],()=>context.weatherSeries([3*h],[[1,2,3,4]],2*h));
 assert.deepEqual(noOverlap.values,noOverlap.rawValues);
+
+// Pollen uses the last matching hour, interpolating before computing depletion.
+const pollen=vm.createContext({});
+for(const file of ['birch-viewer.js','weather.js'])vm.runInContext(readFileSync(file,'utf8'),pollen);
+const regional=[[h,2,20,.75],[2*h,3,23,.5]];
+const corners=[{weight:.25},{weight:.75}];
+const european=[
+ [[h,10,0,1],[2*h,11,1,.25],[3*h,12,2,.25],[4*h,0,3,-1e-8]],
+ [[h,1,0,1],[2*h,3,5,.75],[3*h,4,8,.25],[4*h,0,9,0]]
+];
+const joint=pollen.joinPollen(regional,corners,european);
+assert.equal(joint.transition,3*h);
+assert.deepEqual(joint.rows.slice(0,2),regional);
+assert.deepEqual([...joint.rows[2]],[3*h,6,25.5,.2]);
+assert.deepEqual([...joint.rows[3]],[4*h,0,26.5,0]);
+const anchored=(local,initial,left)=>pollen.anchorPollen([0,1,2,local],[0,2,3,initial],[h,3,4,left])[3];
+assert.equal(anchored(0,.1,.05),0);
+assert.equal(anchored(.6,0,0),.6);
+assert.equal(anchored(.6,.2,.3),.6);
+assert.equal(anchored(.6,.9,null),null);
+assert.equal(anchored(.6,null,.5),null);
+assert.throws(()=>pollen.joinPollen(regional,corners,european.map(g=>g.slice(2))),/overlap/);
+assert.throws(()=>pollen.joinPollen(regional,corners,european.map(g=>g.filter(r=>r[0]!==3*h))),/timestamps/);
+
+// UTC week windows cross calendar years. Live data wins at the join.
+vm.runInContext(readFileSync('history.js','utf8'),pollen);
+for(const weeks of [0,1,2,3,4]){
+ assert.equal(pollen.historyStart(weeks,Date.parse('2027-01-03T23:59:00Z')),
+  Date.parse('2027-01-03')-weeks*7*24*h);
+}
+const history=pollen.combineHistory([[4*h,0],[5*h,1]],[[h,10],[2*h,5],[4*h,100]],2*h,h);
+assert.deepEqual(history.map(r=>r.join()).join('|'),'7200000,5|10800000,|14400000,0|18000000,1');
+assert.equal(pollen.combineHistory([[4*h,1]],[],h,h)[0][0],4*h);
+assert.equal(pollen.combineHistory([[h,10],[2*h,20]],[],2*h,h).length,1);

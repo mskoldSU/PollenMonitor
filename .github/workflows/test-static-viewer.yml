@@ -54,27 +54,48 @@ jobs:
                 await page.selectOption('#taxon',taxon);
                 await page.waitForFunction(()=>/Daily SILAM run|Static unavailable|Live query failed/.test(document.querySelector('#status').textContent),null,{timeout:55000});
                 const status=await page.locator('#status').innerText();
-                console.log('Viewer',region,taxon,status);
                 if(!status.includes('Daily SILAM run'))failed=true;
                 if(process.env.GITHUB_EVENT_NAME==='workflow_dispatch' || await page.locator('#weatherChart').count()){
                   await page.waitForFunction(()=>!document.querySelector('#weatherChart').hidden &&
                     document.querySelector('#weatherChart').data?.length===5);
+                  if(process.env.GITHUB_EVENT_NAME==='workflow_dispatch' || await page.evaluate(()=>typeof extendPollen==='function')){
+                    await page.waitForFunction(key=>{
+                      const pollen=document.querySelector('#chart'),weather=document.querySelector('#weatherChart');
+                      const times=weather.data[0].x;
+                      const x=pollen.data?.[0].x;
+
+                      return pollen.data?.length===3 &&
+                        x.at(-1)===times.at(-1) && pollen.data.every(d=>d.x.length===x.length) &&
+                        x.every((t,i)=>!i||Date.parse(t)>Date.parse(x[i-1])) &&
+                        pollen.data[2].y.every(v=>v===null||(v>=0&&v<=100)) &&
+                        (pollen.layout.shapes?.length||0)===(key==='regional'?3:0);
+                    },region);
+                  }
                   const ok=await page.evaluate(async key=>{
                     const chart=document.querySelector('#weatherChart'),x=chart.data[0].x;
                     const eu=await manifest('europe');
                     return x.at(-1)===new Date(eu.times.at(-1)).toISOString() &&
-                      x.every((t,i)=>!i||Date.parse(t)-Date.parse(x[i-1])===3600000) &&
+                      x.every((t,i)=>!i||Date.parse(t)>Date.parse(x[i-1])) &&
                       chart.data.every(d=>d.x.length===x.length) &&
                       chart.layout.shapes.length===(key==='regional'?5:0);
                   },region);
                   if(!ok)throw Error('Weather coverage or transition mismatch');
                 }
+                console.log('Viewer',region,taxon,await page.locator('#status').innerText());
               }
             }
             // On push, the previous Pages version may still be serving.
             if(await page.locator('#layer').count() || process.env.GITHUB_EVENT_NAME==='workflow_dispatch'){
               const check=(condition,message)=>{if(!condition)throw Error(message);};
               const ready=()=>page.waitForFunction(()=>document.querySelector('#mapValue').textContent.startsWith('Selected cell'));
+              if(await page.locator('#historyWeeks').count()){
+                check(await page.inputValue('#historyWeeks')==='1','Unexpected default history window');
+                for(const weeks of ['2','3','4','0']){
+                  await page.selectOption('#historyWeeks',weeks);
+                  await page.waitForFunction(()=>document.querySelector('#weatherChart').hidden===false &&
+                    document.querySelector('#chart').data?.length===3);
+                }
+              }
               await page.selectOption('#layer','onset');
               await page.waitForFunction(()=>document.querySelector('#layerInfo').textContent.includes('Europe'));
               await page.selectOption('#region','regional');
@@ -99,7 +120,10 @@ jobs:
                   await page.selectOption('#layerTime',{index:14});
                   await ready();
                   await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Daily SILAM run'));
-                  const expected=await page.evaluate(i=>document.querySelector('#chart').data[i].y[14],trace);
+                  const expected=await page.evaluate(async i=>{
+                    const t=(await manifest('regional')).times[14],d=document.querySelector('#chart').data[i];
+                    return d.y[d.x.findIndex(x=>Date.parse(x)===Date.parse(t))];
+                  },trace);
                   const text=await page.innerText('#mapValue');
                   const actual=parseFloat(text.split('·')[1]);
                   check(Math.abs(actual-expected)<Math.max(.006,Math.abs(expected)*1e-5),'Map and series disagree '+text);
