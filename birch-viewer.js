@@ -212,10 +212,10 @@ function initLayers({map,rotate,domain,loadSnapshot,region,point}){
    if(y.includes(null))notes.push('Unavailable on '+x.filter((_,i)=>y[i]===null).join(', '));
    msg.textContent=notes.join(' · ');
    chart.hidden=false;
-   Plotly.react(chart,[{x,y,type:'scatter',mode:'lines+markers',connectgaps:false,
+   await renderTimeline(chart,[{x,y,type:'scatter',mode:'lines+markers',connectgaps:false,
     line:{color:'#286c83'},hovertemplate:'%{x}<br>%{y:.2%}<extra></extra>'}],
-    {margin:{l:55,r:20,t:12,b:42},xaxis:{type:'date',dtick:Math.ceil(x.length/7)*utcDay,tickformat:'%d %b',title:'Date (UTC)'},
-     yaxis:{range:[0,1],tickformat:'.0%',fixedrange:true},showlegend:false},{responsive:true,displaylogo:false});
+    {margin:{t:12,b:55},xaxis:{type:'date',title:'Time (UTC)'},
+     yaxis:{range:[0,1],tickformat:'.0%',fixedrange:true},showlegend:false});
   }catch(e){if(id===seriesRevision)msg.textContent='P(onset) unavailable. '+e.message;}
  }
  function color(v,min,max){

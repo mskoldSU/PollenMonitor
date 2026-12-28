@@ -99,3 +99,10 @@ const history=pollen.combineHistory([[4*h,0],[5*h,1]],[[h,10],[2*h,5],[4*h,100]]
 assert.deepEqual(history.map(r=>r.join()).join('|'),'7200000,5|10800000,|14400000,0|18000000,1');
 assert.equal(pollen.combineHistory([[4*h,1]],[],h,h)[0][0],4*h);
 assert.equal(pollen.combineHistory([[h,10],[2*h,20]],[],2*h,h).length,1);
+
+// Shading is per variable. Zero is data, and an isolated null breaks the line.
+const iso=i=>new Date(i*h).toISOString();
+const bands=pollen.missingBands({x:[1,2,3,4].map(iso),y:[0,null,2,0],xaxis:'x2',yaxis:'y2'},[iso(0),iso(5)],h);
+assert.deepEqual(Array.from(bands,b=>[Date.parse(b.x0)/h,Date.parse(b.x1)/h]),[[0,1],[1,3],[4,5]]);
+assert.ok(bands.every(b=>b.layer==='below'&&b.xref==='x2'&&b.yref==='y2 domain'));
+assert.equal(pollen.missingBands({x:[0,1].map(iso),y:[0,0]},[iso(0),iso(1)],h).length,0);

@@ -201,5 +201,5 @@ function plotWeather({times,values,transition}){
    line:{color:['#a45a22','#226b8a','#357651','#3064aa','#69548e'][i],width:1.8},
    connectgaps:false,hovertemplate:'%{y:.'+[1,1,3,2,1][i]+'f}<extra></extra>'};
  });
- return Plotly.react('weatherChart',traces,layout,{responsive:true,displaylogo:false});
+ return renderTimeline($('weatherChart'),traces,layout);
 }
