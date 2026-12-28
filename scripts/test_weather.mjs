@@ -48,3 +48,20 @@ const live=await context.pointWeather('europe',{},null,end);
 assert.deepEqual([...live.values[0]],[20,50,3.6,4.5]);
 assert.deepEqual([...live.values[1]],[null,100,null,2]);
 await assert.rejects(context.pointWeather('europe',{},null,end+h),/horizons differ/);
+
+// Last common hour is +2 here. The European grid has an x/y gradient.
+const local=context.weatherSeries([h,2*h],[[50,50,0,9],[10,95,3,1]],0);
+const forecast=k=>context.weatherSeries(
+ Array.from({length:14},(_,i)=>(i+2)*h),
+ Array.from({length:14},(_,i)=>i===0?[k,80,5,4]:[i===3?null:2*k,90,0,2]),h);
+const faded=await context.extendWeather(local,grid,[.25,.75],forecast);
+assert.deepEqual([...faded.offsets],[8.25,15,null,-3]);
+assert.deepEqual([...faded.values[1]],[10,95,3,1]);
+assert.deepEqual([...faded.rawValues[2]],[3.5,90,0,2]);
+assert.deepEqual([...faded.values[2]],[3.5+8.25*11/12,100,0,0]);
+assert.equal(context.weatherValues(faded.values[2])[2],0);
+assert.equal(faded.values[4][0],null);
+assert.deepEqual([...faded.values[7]],[7.625,97.5,0,.5]);
+for(let i=13;i<=14;i++)assert.deepEqual(faded.values[i],faded.rawValues[i]);
+const noOverlap=await context.extendWeather(local,grid,[0,0],()=>context.weatherSeries([3*h],[[1,2,3,4]],2*h));
+assert.deepEqual(noOverlap.values,noOverlap.rawValues);

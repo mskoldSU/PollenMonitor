@@ -1,6 +1,7 @@
 'use strict';
 const weatherVars=['temp_2m','relat_humid_2m','prec_rate','windspeed_10m'];
 const hourMs=3600000;
+const fadeHours=12;
 
 function weatherValues([t,rh,precip,wind]){
  const vpd=t===null||rh===null?null:0.6108*Math.exp(17.27*t/(t+237.3))*(1-rh/100);
@@ -58,16 +59,37 @@ async function extendWeather(base,m,p,load){
   throw Error('European run changed during retrieval');
  const start=times.findIndex(t=>t>last);
  if(start<0||times[start]!==last+hourMs)throw Error('No contiguous European extension');
- const extra=times.slice(start).map((_,h)=>weatherVars.map((_,v)=>{
-  let sum=0;
-  for(let i=0;i<cells.length;i++){
-   const value=grids[i].values[h+start][v];
-   if(value===null)return null;
-   sum+=value*cells[i].weight;
-  }
-  return sum;
- }));
- return {...base,times:base.times.concat(times.slice(start)),values:base.values.concat(extra),
+ function interpolate(h){
+  return weatherVars.map((_,v)=>{
+   let sum=0;
+   for(let i=0;i<cells.length;i++){
+    const value=grids[i].values[h][v];
+    if(!Number.isFinite(value))return null;
+    sum+=value*cells[i].weight;
+   }
+   return sum;
+  });
+ }
+ // Compare the two models at the same final regional hour, after interpolation.
+ // Without a valid pair, keep the European field unadjusted. Never fill gaps.
+ const anchor=start>0&&times[start-1]===last?interpolate(start-1):[];
+ const offsets=base.values.at(-1).map((value,v)=>
+  v!==2&&Number.isFinite(value)&&Number.isFinite(anchor[v])?value-anchor[v]:null);
+ const extension=times.slice(start);
+ const raw=extension.map((_,i)=>interpolate(start+i));
+ const extra=raw.map((row,i)=>{
+  const weight=1-(extension[i]-last)/(fadeHours*hourMs);
+  if(weight<=0)return row;
+  return row.map((value,v)=>{
+   if(value===null||offsets[v]===null)return value;
+   const adjusted=value+weight*offsets[v];
+   if(v===1)return Math.max(0,Math.min(100,adjusted));
+   if(v===3)return Math.max(0,adjusted);
+   return adjusted;
+  });
+ });
+ return {...base,times:base.times.concat(extension),values:base.values.concat(extra),
+         rawValues:base.values.concat(raw),offsets,
          transition:times[start],europeRun:run};
 }
 
@@ -108,6 +130,8 @@ async function pointWeather(key,p,snapshot,pollenEnd){
 }
 
 function clearWeather(){
+ $('fadeControl').hidden=true;
+ $('fadeWeather').onchange=null;
  $('weatherChart').hidden=true;
  $('weatherInfo').textContent='';
 }
@@ -121,9 +145,20 @@ async function showWeather(id,key,p,snapshot,pollenEnd){
   let label=(snapshot?'Snapshot':'Live')+' · '+models[key].name+' run '+stamp(series.run);
   if(series.transition)label+=' · Dashed line marks interpolated Europe from '+stamp(series.transition)+' (run '+stamp(series.europeRun)+')';
   if(series.warning)label+=' · '+series.warning;
-  $('weatherInfo').textContent=label;
+  const toggle=$('fadeWeather');
+  const fields=['temperature','humidity','precipitation','wind'].filter((_,i)=>series.offsets?.[i]!=null);
+  $('fadeControl').hidden=!fields.length;
+  function render(){
+   const adjusted=fields.length&&toggle.checked;
+   let note='';
+   if(adjusted)note=' · Last-hour offsets for '+fields.join(', ')+' fade to zero over '+fadeHours+' hours. VPD is recalculated. Precipitation is unchanged.';
+   else if(series.transition)note=' · Unadjusted European extension.';
+   $('weatherInfo').textContent=label+note;
+   return plotWeather(adjusted||!series.rawValues?series:{...series,values:series.rawValues});
+  }
+  if(fields.length)toggle.onchange=render;
   $('weatherChart').hidden=false;
-  await plotWeather(series);
+  await render();
  }catch(e){
   if(id===generation){
    clearWeather();

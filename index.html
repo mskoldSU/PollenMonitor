@@ -7,7 +7,7 @@
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.plot.ly/plotly-basic-2.35.2.min.js"></script>
 <script src="./birch-viewer.js?v=3"></script>
-<script src="./weather.js?v=1"></script>
+<script src="./weather.js?v=2"></script>
 <style>
 *{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;color:#23343b;background:#f7f9fa;margin:0}main{max-width:1450px;margin:auto;padding:20px}h1{font-size:24px;margin:0 0 4px}p{margin:5px 0 12px}.muted{color:#53666e;font-size:13px}.layout{display:grid;grid-template-columns:minmax(290px,2fr) minmax(0,3fr);gap:16px;margin-top:18px}.panel{background:white;border:1px solid #dce4e7;border-radius:8px;padding:14px;min-width:0}.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}select,button{font:inherit;padding:5px 10px;border:1px solid #aebdc3;border-radius:5px;background:white;color:inherit}button{cursor:pointer}.city-label{font-size:11px;color:#344a43;text-shadow:0 0 3px white,0 0 3px white;white-space:nowrap;pointer-events:none}#map{height:570px;background:#dcebf1;border-radius:5px}#chart{height:570px;width:100%}#status{min-height:44px;font-size:13px;overflow-wrap:anywhere}.error{color:#9d3424}a{color:#185b82}details{font-size:13px;margin-top:10px}details label{display:block;margin:8px 0}input[type=file]{max-width:100%}footer{margin-top:16px;font-size:12px;color:#53666e}@media(max-width:800px){.layout{grid-template-columns:1fr}#map{height:350px}main{padding:10px}}
 </style>
@@ -28,6 +28,7 @@
 <p id="onsetInfo" class="muted" role="status"></p><div id="onsetChart" style="height:235px" hidden></div>
 <h3 style="font-size:15px;margin-bottom:4px">Hourly SILAM weather forecast</h3>
 <p id="weatherInfo" class="muted" role="status"></p>
+<label id="fadeControl" class="muted" hidden><input type="checkbox" id="fadeWeather" checked> Smooth the transition to Europe</label>
 <div id="weatherChart" style="height:680px" hidden></div></section></div>
 <footer>Source: <a href="https://thredds.silam.fmi.fi/thredds/catalog/catalog.html" target="_blank" rel="noopener">FMI SILAM THREDDS</a> · <span id="modelName">Regional v6.1</span> · Daily forecast run or live Best Time Series · Model output, not observations · UTC · Concentration at 12.5 m.</footer>
 </main><script>
