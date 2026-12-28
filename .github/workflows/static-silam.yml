@@ -6,6 +6,11 @@ on:
       - '.github/workflows/static-silam.yml'
       - 'index.html'
       - 'birch-viewer.js'
+      - 'weather.js'
+      - 'scripts/export_silam.py'
+      - 'scripts/hourly_weather.py'
+      - 'scripts/test_hourly_weather.py'
+      - 'scripts/test_weather.mjs'
   workflow_dispatch:
   schedule:
     - cron: '0 6 * * *'
@@ -26,10 +31,12 @@ jobs:
           python-version: '3.12'
       - run: pip install netCDF4 numpy scipy
       - run: python scripts/test_onset_calendar.py
+      - run: python scripts/test_hourly_weather.py
+      - run: node scripts/test_weather.mjs
       - name: Build website and forecast tiles
         run: |
           mkdir -p _site/forecast
-          cp index.html birch-viewer.js source-mask*.json _site/
+          cp index.html birch-viewer.js weather.js source-mask*.json _site/
           cp -r data _site/
           python -u scripts/export_silam.py --region regional --work "$RUNNER_TEMP/silam" --dest _site/forecast/regional --weather-dest _weather --forecast-weather-dest _weather_forecast
           python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe --forecast-weather-dest _weather_forecast
@@ -76,7 +83,7 @@ jobs:
           python scripts/export_birch.py --src _hazel_output --dest _site/forecast/hazel
           cat _hazel_output/summary.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Check final website size
-        run: test "$(du -sb _site | cut -f1)" -lt 950000000
+        run: du -sb _site && test "$(du -sb _site | cut -f1)" -lt 950000000
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

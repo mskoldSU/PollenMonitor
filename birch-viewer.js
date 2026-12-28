@@ -30,7 +30,7 @@ function manifest(key){
   return m;
  });
 }
-function floats(url,count){
+function binaryGrid(url,length){
  return cached(url,async()=>{
   const response=await fetch(url);
   if(!response.ok)throw Error('Grid unavailable (HTTP '+response.status+')');
@@ -38,10 +38,11 @@ function floats(url,count){
   const bytes=new Uint8Array(buffer);
   if(bytes[0]===31&&bytes[1]===139)
    buffer=await new Response(new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-  if(buffer.byteLength!==count*4)throw Error('Invalid grid length');
+  if(buffer.byteLength!==length)throw Error('Invalid grid length');
   return new DataView(buffer);
  });
 }
+function floats(url,count){return binaryGrid(url,count*4);}
 function cell(m,x,y){
  const col=Math.round((x-m.x0)/m.dx),row=Math.round((y-m.y0)/m.dy);
  return col<0||col>=m.nx||row<0||row>=m.ny?-1:row*m.nx+col;
@@ -62,19 +63,22 @@ async function hourlyTile(m,taxon,key,index){
   return Number.isFinite(value)?value:null;
  };
 }
+function rotatedPoint(m,p){
+ const rad=Math.PI/180,a=(p.lng-m.projection.centralLon)*rad,b=p.lat*rad;
+ const sp=Math.sin(m.projection.pole*rad),cp=Math.cos(m.projection.pole*rad);
+ return [Math.atan2(Math.cos(b)*Math.sin(a),cp*Math.sin(b)+sp*Math.cos(b)*Math.cos(a))/rad,
+  Math.asin(Math.max(-1,Math.min(1,sp*Math.sin(b)-cp*Math.cos(b)*Math.cos(a))))/rad];
+}
 async function staticRows(key,taxon,p,signal){
  const m=await manifest(key);
  signal.throwIfAborted();
- const rad=Math.PI/180,a=(p.lng-m.projection.centralLon)*rad,b=p.lat*rad;
- const sp=Math.sin(m.projection.pole*rad),cp=Math.cos(m.projection.pole*rad);
- const k=cell(m,Math.atan2(Math.cos(b)*Math.sin(a),cp*Math.sin(b)+sp*Math.cos(b)*Math.cos(a))/rad,
-  Math.asin(Math.max(-1,Math.min(1,sp*Math.sin(b)-cp*Math.cos(b)*Math.cos(a))))/rad);
+ const k=cell(m,...rotatedPoint(m,p));
  if(k<0)throw Error('Point outside snapshot grid');
  const blocks=await Promise.all(Array.from({length:Math.ceil(m.times.length/m.block_hours)},
   (_,i)=>hourlyTile(m,taxon,tileKey(m,k),i*m.block_hours)));
  signal.throwIfAborted();
  const rows=m.times.map((time,i)=>[Date.parse(time),...[0,1,2].map(v=>blocks[Math.floor(i/m.block_hours)](k,i,v))]);
- return {rows,source:'Daily SILAM run · published '+m.generated.slice(0,16).replace('T',' ')+' UTC'};
+ return {rows,m,k,source:'Daily SILAM run · published '+m.generated.slice(0,16).replace('T',' ')+' UTC'};
 }
 
 function initLayers({map,rotate,domain,loadSnapshot,region,point}){

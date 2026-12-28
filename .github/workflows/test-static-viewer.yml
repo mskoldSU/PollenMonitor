@@ -56,6 +56,19 @@ jobs:
                 const status=await page.locator('#status').innerText();
                 console.log('Viewer',region,taxon,status);
                 if(!status.includes('Daily SILAM run'))failed=true;
+                if(process.env.GITHUB_EVENT_NAME==='workflow_dispatch' || await page.locator('#weatherChart').count()){
+                  await page.waitForFunction(()=>!document.querySelector('#weatherChart').hidden &&
+                    document.querySelector('#weatherChart').data?.length===5);
+                  const ok=await page.evaluate(async key=>{
+                    const chart=document.querySelector('#weatherChart'),x=chart.data[0].x;
+                    const eu=await manifest('europe');
+                    return x.at(-1)===new Date(eu.times.at(-1)).toISOString() &&
+                      x.every((t,i)=>!i||Date.parse(t)-Date.parse(x[i-1])===3600000) &&
+                      chart.data.every(d=>d.x.length===x.length) &&
+                      chart.layout.shapes.length===(key==='regional'?5:0);
+                  },region);
+                  if(!ok)throw Error('Weather coverage or transition mismatch');
+                }
               }
             }
             // On push, the previous Pages version may still be serving.

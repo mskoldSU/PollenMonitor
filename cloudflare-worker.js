@@ -10,15 +10,16 @@ export default {
     const cors = {
       "Access-Control-Allow-Origin": "https://mskoldsu.github.io",
       "Access-Control-Allow-Methods": "GET",
-      "Access-Control-Expose-Headers": "X-SILAM-Region",
+      "Access-Control-Expose-Headers": "X-SILAM-Region, X-SILAM-Run",
       "X-SILAM-Region": region
     };
     const error = (text,status) => new Response(text,{status,headers:cors});
     const vars = p.get("var") || "";
+    const weather = vars === "temp_2m,relat_humid_2m,prec_rate,windspeed_10m";
     const names = /^(cnc|heatsum|poll_left)_POLLEN_(ALDER_m22|BIRCH_m22|HAZEL_m23)$/;
     const lat = Number(p.get("latitude")), lon = Number(p.get("longitude"));
     if(request.method!=="GET" || !Object.hasOwn(models,region) ||
-       !vars.split(",").every(v=>names.test(v)) || vars.split(",").length>3 ||
+       (weather ? p.has("vertCoord") : !vars.split(",").every(v=>names.test(v)) || vars.split(",").length>3) ||
        !p.has("latitude") || !p.has("longitude") ||
        !Number.isFinite(lat) || Math.abs(lat)>90 || !Number.isFinite(lon) || Math.abs(lon)>180 ||
        (p.has("vertCoord") && p.get("vertCoord")!=="12.5"))
@@ -31,6 +32,17 @@ export default {
     upstream.searchParams.set("timeStride","1");
     upstream.searchParams.set("accept","csv");
     try {
+      // Best Time Series includes earlier runs without per-row provenance.
+      // Resolve the newest physical file for forecast-only weather queries.
+      if(weather){
+        const catalog=await fetch(upstream.origin+"/thredds/catalog/"+model+"/files/catalog.xml");
+        if(!catalog.ok)return error("Forecast catalog unavailable",502);
+        const pattern=new RegExp("SILAM-POLLEN-"+region+"_v6_1_[0-9]{10}[.]nc4","g");
+        const file=(await catalog.text()).match(pattern)?.sort().at(-1);
+        if(!file)return error("Missing weather run",502);
+        cors["X-SILAM-Run"]=file.slice(-14,-4);
+        upstream.pathname="/thredds/ncss/grid/"+model+"/files/"+file;
+      }
       let target=upstream;
       for(let hop=0;hop<=5;hop++){
         const r=await fetch(target,{redirect:"manual"});

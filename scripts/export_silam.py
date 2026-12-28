@@ -11,6 +11,7 @@ import numpy as np
 import netCDF4 as nc
 from benchmark_silam import latest, TAXA, TILE
 from archive_weather import daily_weather
+from hourly_weather import export_hourly
 
 BLOCK = 12
 EXPECTED = {"regional": (750,800,26.7,15), "europe": (549,459,30,0)}
@@ -103,6 +104,7 @@ def export(region, work, dest, weather_dest=None, forecast_weather_dest=None):
                       download_bytes=download_bytes,download_seconds=round(download_seconds,2),
                       compressed_bytes=sum(tiles),tile_count=len(tiles),
                       median_tile_bytes=int(np.median(tiles)),max_tile_bytes=max(tiles))
+            meta["weather"] = export_hourly(ds, (td, yd, xd), dest, url)
             (dest/"manifest.json").write_text(json.dumps(meta,indent=2)+"\n")
             print(json.dumps({k:v for k,v in meta.items() if k!="times"},indent=2),flush=True)
     finally:
