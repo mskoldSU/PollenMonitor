@@ -9,12 +9,25 @@
 <script src="./birch-viewer.js?v=6"></script>
 <script src="./weather.js?v=5"></script>
 <script src="./history.js?v=2"></script>
+<script src="./stations.js"></script>
 <style>
 *{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;color:#23343b;background:#f7f9fa;margin:0}main{max-width:1450px;margin:auto;padding:20px}h1{font-size:24px;margin:0 0 4px}p{margin:5px 0 12px}.muted{color:#53666e;font-size:13px}.layout{display:grid;grid-template-columns:minmax(290px,2fr) minmax(0,3fr);gap:16px;margin-top:18px}.panel{background:white;border:1px solid #dce4e7;border-radius:8px;padding:14px;min-width:0}.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}select,button{font:inherit;padding:5px 10px;border:1px solid #aebdc3;border-radius:5px;background:white;color:inherit}button{cursor:pointer}.city-label{font-size:11px;color:#344a43;text-shadow:0 0 3px white,0 0 3px white;white-space:nowrap;pointer-events:none}#map{height:570px;background:#dcebf1;border-radius:5px}#chart{height:570px;width:100%}#status{min-height:44px;font-size:13px;overflow-wrap:anywhere}.error{color:#9d3424}a{color:#185b82}details{font-size:13px;margin-top:10px}details label{display:block;margin:8px 0}input[type=file]{max-width:100%}footer{margin-top:16px;font-size:12px;color:#53666e}@media(max-width:800px){.layout{grid-template-columns:1fr}#map{height:350px}main{padding:10px}}
+.viewer-tabs{display:flex;gap:6px;margin-bottom:12px;border-bottom:1px solid #dce4e7;padding-bottom:8px}
+.viewer-tabs [aria-selected=true]{background:#155c8a;border-color:#155c8a;color:white}
+#stationControls{border:0;padding:0;margin:0 0 12px}
+#stationControls label{display:grid;gap:3px}
+#stationControls input{font:inherit;padding:5px 8px;border:1px solid #aebdc3;border-radius:5px;background:white;color:inherit}
+#stationChart{height:400px;width:100%}
+.pollen-station-marker{border-radius:50%;border:2px solid white;background:#813f80;box-shadow:0 0 0 1px #633361}
 </style>
 </head>
 <body><main>
-<h1>SILAM pollen point viewer</h1><p class="muted">Northern Europe or Europe · Hourly output · Select a location inside the blue model boundary. Hourly data from the daily snapshot or live SILAM.</p>
+<h1>PollenMonitor</h1>
+<div class="viewer-tabs" role="tablist" aria-label="Pollen views">
+<button type="button" id="mapTab" role="tab" aria-selected="true" aria-controls="mapView">Map</button>
+<button type="button" id="stationsTab" role="tab" aria-selected="false" aria-controls="stationsView" tabindex="-1">Stations</button>
+</div>
+<div id="mapView" role="tabpanel" aria-labelledby="mapTab"><p class="muted">Northern Europe or Europe · Hourly output · Select a location inside the blue model boundary. Hourly data from the daily snapshot or live SILAM.</p>
 <div class="layout"><section class="panel">
 <div class="toolbar"><label for="region">Region</label><select id="region"><option value="regional">Northern Europe</option><option value="europe">Europe</option></select><label for="taxon">Taxon</label><select id="taxon"><option value="ALDER_m22">Alder</option><option value="BIRCH_m22">Birch</option><option value="HAZEL_m23">Hazel</option></select><label for="dataSource">Data</label><select id="dataSource"><option value="static">Daily snapshot</option><option value="live">Live SILAM</option></select><button id="refresh">Refresh</button><button id="fitDomain">Show full domain</button></div>
 <div class="toolbar">
@@ -42,8 +55,25 @@
 <label id="fadeControl" class="muted" hidden><input type="checkbox" id="fadeWeather" checked> Smooth the transition to Europe</label>
 <div id="weatherChart" style="height:680px" hidden></div></section></div>
 <footer>Source: <a href="https://thredds.silam.fmi.fi/thredds/catalog/catalog.html" target="_blank" rel="noopener">FMI SILAM THREDDS</a> · <span id="modelName">Regional v6.1</span> · Daily forecast run or live Best Time Series · Model output, not observations · UTC · Concentration at 12.5 m.</footer>
+</div>
+<section id="stationsView" class="panel" role="tabpanel" aria-labelledby="stationsTab" hidden>
+<h2>Observed pollen</h2>
+<fieldset id="stationControls" class="toolbar" aria-label="Observation filters" disabled>
+<label>Station <select id="stationSelect"></select></label>
+<label>Pollen or spore type <select id="stationTaxon"></select></label>
+<label>Year <select id="stationYear"></select></label>
+<label>Start date <input id="stationStart" type="date"></label>
+</fieldset>
+<p id="stationStatus" class="muted" role="status">Loading observed pollen…</p>
+<div id="stationChart" aria-label="Daily observed pollen concentrations" hidden></div>
+<footer>Palynological Laboratory, Swedish Museum of Natural History ·
+<a href="https://api.pollenrapporten.se/docs">Pollenrapporten API</a> ·
+<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a> ·
+Daily measurements repackaged by station and year. Gaps indicate missing observations.</footer>
+</section>
 </main><script>
 'use strict';
+const stationViewer=initStationViewer();
 const models={regional:{name:'Regional v6.1',dataset:'silam_regional_pollen_v6_1',mask:'source-mask.json'},europe:{name:'Europe v6.1',dataset:'silam_europe_pollen_v6_1',mask:'source-mask-europe.json'}};
 let snapshots={};
 async function loadSnapshot(key){
@@ -141,7 +171,8 @@ fallbackMap.on('add',async()=>{
   fallbackMap.removeLayer(embeddedFallback);detailedFallback.addTo(fallbackMap);
  }catch(error){/* retain the embedded fallback if the detailed map cannot load */}
 });
-L.control.layers({'OpenStreetMap':osm,'Natural Earth (no tiles)':fallbackMap},null,{collapsed:true}).addTo(map);
+const layerControl=L.control.layers({'OpenStreetMap':osm,'Natural Earth (no tiles)':fallbackMap},null,{collapsed:true}).addTo(map);
+stationViewer.attachMap(map,layerControl);
 let tileErrors=0;
 osm.on('tileerror',()=>{if(++tileErrors>=3&&map.hasLayer(osm)){map.removeLayer(osm);fallbackMap.addTo(map);$('mapNotice').textContent='OpenStreetMap tiles unavailable; using Natural Earth. Blue outline: selected SILAM grid extent.';}});
 osm.on('tileload',()=>{tileErrors=0;});
