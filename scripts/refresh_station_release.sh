@@ -3,6 +3,27 @@
 set -euo pipefail
 
 tag=station-pollen-archive-v1
+program=scripts/station_pollen.py
+prefix=stations
+marker=metadata.json
+title='Pollenrapporten station observation archive'
+notes='Daily observations from the Palynological Laboratory, Swedish Museum of Natural History. Repackaged by PollenMonitor under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Each asset is a complete snapshot of the retained observation years.'
+keep_previous=6
+refresh_args=()
+deadline=()
+if [[ ${2:-} == weather ]]; then
+  tag=station-weather-archive-v1
+  program=scripts/station_weather.py
+  prefix=weather
+  marker=weather-metadata.json
+  title='Open-Meteo station weather archive'
+  notes='Open-Meteo forecast and ERA5 weather data, repackaged by PollenMonitor under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Each asset contains all retained years and the independently retained first-day forecasts. Weather data are model estimates.'
+  keep_previous=2
+  refresh_args=(--stations "$3")
+  deadline=(timeout 540)
+elif [[ -n ${STATION_YEAR:-} ]]; then
+  refresh_args=(--year "$STATION_YEAR")
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 destination=$1
@@ -17,7 +38,7 @@ if ! gh api "repos/$GH_REPO/releases/tags/$tag" > "$work/release.json" 2> "$work
   fi
 else
   jq -r '.assets[] | select(.state == "uploaded") | .name' "$work/release.json" > "$work/names"
-  mapfile -t assets < <(awk '/^stations-[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9]+[.]json[.]gz$/' "$work/names" | sort -r)
+  mapfile -t assets < <(grep -E "^${prefix}-[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9]+[.]json[.]gz$" "$work/names" | sort -r)
 fi
 
 publish() {
@@ -29,7 +50,8 @@ archive="$work/archive.json.gz"
 for asset in "${assets[@]}"; do
   rm -rf "$work/previous"
   if gh release download "$tag" --pattern "$asset" --output "$archive" --clobber &&
-     python scripts/station_pollen.py --archive "$archive" --site "$work/previous" --publish-only; then
+     python "$program" --archive "$archive" --site "$work/previous" --publish-only &&
+     [[ -s "$work/previous/$marker" ]]; then
     if [[ "$asset" != "${assets[0]}" ]]; then
       echo "::warning::Newest durable station snapshot could not be restored; serving $asset"
       publish "$work/previous"
@@ -38,26 +60,21 @@ for asset in "${assets[@]}"; do
     break
   fi
 done
-if (("${#assets[@]}" > 0)) && [[ ! -s "$work/previous/metadata.json" ]]; then
+if (("${#assets[@]}" > 0)) && [[ ! -s "$work/previous/$marker" ]]; then
   echo "::error::Could not restore a durable station archive; refresh skipped"
   exit 1
 fi
 
-year_args=()
-if [[ -n ${STATION_YEAR:-} ]]; then
-  year_args=(--year "$STATION_YEAR")
-fi
-if python -u scripts/station_pollen.py --archive "$archive" --site "$work/updated" "${year_args[@]}"; then
-  name="stations-$(date -u +%Y%m%dT%H%M%SZ)-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json.gz"
+if "${deadline[@]}" python -u "$program" --archive "$archive" --site "$work/updated" "${refresh_args[@]}" &&
+   [[ -s "$work/updated/$marker" ]]; then
+  name="$prefix-$(date -u +%Y%m%dT%H%M%SZ)-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json.gz"
   mv "$archive" "$work/$name"
   if [[ "$release_exists" == true ]] ||
      gh release create "$tag" --target "$GITHUB_SHA" --latest=false \
-       --title 'Pollenrapporten station observation archive' \
-       --notes 'Daily observations from the Palynological Laboratory, Swedish Museum of Natural History. Repackaged by PollenMonitor under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Each asset is a complete snapshot of the retained observation years.'; then
+       --title "$title" --notes "$notes"; then
     if gh release upload "$tag" "$work/$name"; then
       publish "$work/updated"
-      # Keep the new snapshot and the six newest previous snapshots.
-      for asset in "${assets[@]:6}"; do
+      for asset in "${assets[@]:keep_previous}"; do
         gh release delete-asset "$tag" "$asset" --yes ||
           echo "::warning::Could not remove expired station snapshot $asset"
       done
@@ -68,7 +85,7 @@ if python -u scripts/station_pollen.py --archive "$archive" --site "$work/update
 else
   echo "::warning::Station refresh failed; retaining archived observations"
 fi
-if [[ -s "$work/previous/metadata.json" ]]; then
+if [[ -s "$work/previous/$marker" ]]; then
   publish "$work/previous"
 else
   echo "::warning::No previous station archive is available"

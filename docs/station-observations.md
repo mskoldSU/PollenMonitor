@@ -50,3 +50,5 @@ A live import on December 29, 2026 returned 23 stations and 15 taxa with valid o
 Stockholm is at 59.365610° N, 18.059640° E. An independent one-day request for April 15, 2026 agreed with the archive for all 15 Stockholm taxa, including alder at 1, willow at 21, and birch and hazel at 0 particles/m³.
 
 The two observation years add approximately 1.09 MB to a local 180.75 MB forecast snapshot, for about 181.85 MB total against the existing 950 MB Pages build limit. The durable compressed archive for those years is about 95 kB.
+
+See [station weather and chart documentation](station-weather.md) for Open-Meteo data, date controls and pollen level plots.

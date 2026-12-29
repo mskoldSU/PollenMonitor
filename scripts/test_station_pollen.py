@@ -36,7 +36,11 @@ class Fixture:
                 {"id": NATIONAL, "name": "Sverige", "latitude": None, "longitude": None},
             ]
         elif endpoint == "pollen-types":
-            rows = [{"id": BIRCH, "name": "Björk", "hasPollenCounts": True}]
+            rows = [{"id": BIRCH, "name": "Björk", "hasPollenCounts": True,
+                     "thresholdLow": 10, "thresholdMedium": 100, "thresholdHigh": 1000,
+                     "thresholdVeryHigh": 15000}]
+        elif endpoint == "pollen-level-definitions":
+            rows = [{"level": 1, "name": "Låga"}]
         else:
             start, end = query["start_date"], query["end_date"]
             if query["offset"] == 0:
@@ -68,6 +72,8 @@ class StationArchiveTest(unittest.TestCase):
             self.assertEqual(index["stations"][STOCKHOLM]["latitude"], 59.36561)
             self.assertIn(NO_RECORDS, index["stations"])
             self.assertNotIn(NATIONAL, index["stations"])
+            self.assertEqual(index["taxa"][BIRCH]["upperBounds"], [10, 100, 1000, 15000])
+            self.assertEqual(index["pollenLevels"], {"1": "Låga"})
             self.assertNotIn(NO_RECORDS, index["years"]["2026"]["stationsWithData"])
             series = json.loads((folder / "2026" / STOCKHOLM / "pollen.json").read_text())
             self.assertEqual(series["series"][BIRCH], [[101, 5], [103, 0], [106, 2]])
