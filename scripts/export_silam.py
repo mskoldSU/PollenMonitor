@@ -52,7 +52,11 @@ def export(region, work, dest, weather_dest=None, forecast_weather_dest=None,
                 try:
                     from station_pollen_models import json_gzip, sample_silam, station_coordinates
                     stations = station_coordinates(json.loads(station_metadata.read_text()))
-                    vintage = sample_silam(ds, region, url, stations, timestamps, projection, x, y)
+                    mask_name = "source-mask.json" if region == "regional" else "source-mask-europe.json"
+                    mask_path = Path(__file__).resolve().parents[1] / mask_name
+                    mask = json.loads(mask_path.read_text()) if mask_path.exists() else None
+                    vintage = sample_silam(ds, region, url, stations, timestamps, projection, x, y,
+                                           source_mask=mask)
                     json_gzip(station_output / f"{region}.json.gz", vintage)
                 except Exception as error:
                     print(f"::warning::Station {region} pollen extraction failed: {error}", flush=True)

@@ -1,6 +1,6 @@
 # Station M7 onset probabilities
 
-The Stations **P(onset)** view shows the cumulative probability of onset by date for birch and hazel. It shares the station and date controls with pollen and weather. It is independent of the selected pollen taxon. The date window affects only the plot. A solid line shows historical model results, while a dashed line indicates a prediction that depends on forecast weather. Each January starts a separate season.
+The **P(onset)** panel under Stations → **Observed pollen** shows the cumulative probability of onset by date for the selected birch or hazel taxon. It shares station and date controls with pollen and weather. The date window affects only the plot. A solid line shows historical model results, while a dashed line indicates a prediction that depends on forecast weather. Each January starts a separate season. See [the integrated station phenology view](station-phenology.md).
 
 ## Reproducing the fitting recipe
 

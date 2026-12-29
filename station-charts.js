@@ -121,12 +121,14 @@ const StationCharts = (() => {
     return {
       traces: [{
         type: 'bar', x, y: values.map(value => value === null ? null : Math.sqrt(value)),
+        showlegend: false,
         width: days.map(date => (localHour(dayOffset(date, 1)) - localHour(date)) * 0.9),
         marker: {color: values.map(value => value === null ? neutral.color : level(value, bounds).color)},
         opacity: 0.4,
         customdata, hovertemplate,
       }, {
         type: 'scatter', mode: 'markers', x, y: values.map(value => value === 0 ? 0 : null),
+        showlegend: false,
         marker: {symbol: 'circle-open', color: classes[0].color, size: 6}, cliponaxis: false,
         customdata, hovertemplate,
       }],

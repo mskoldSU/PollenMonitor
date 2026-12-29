@@ -38,3 +38,5 @@ The compact Pages index uses the most recent eligible issue for future hours, an
 - Offline tests cover duplicate and distinct vintages, CAMS batch failures, first-day and latest selection, zero and null, and complete days on either DST transition. Chromium checked source visibility, daily means, year crossover, shared dates, unavailable models, and the existing SILAM map and weather. The forecast overlay screenshot uses nonzero synthetic hourly series and real archived Stockholm birch measurements to demonstrate presentation. It is not a forecast verification plot.
 
 ![Station pollen comparison using a labelled synthetic forecast fixture](images/station-model-pollen-fixture.png)
+
+The Observed pollen view now includes [taxon-specific onset and native SILAM phenology](station-phenology.md).

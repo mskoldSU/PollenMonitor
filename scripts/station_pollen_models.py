@@ -1,6 +1,7 @@
 """Preserve station pollen model vintages and project them onto the Pages timeline."""
 
 import argparse
+import base64
 import gzip
 import hashlib
 import json
@@ -25,6 +26,10 @@ TAXA = {
 }
 SOURCES = {"regional": "SILAM Northern Europe", "europe": "SILAM Europe", "cams": "CAMS Europe"}
 UNITS = "grains/m³"
+PHENOLOGY = {"heatSum": ("heatsum", "deg_time"), "pollenLeft": ("poll_left", "1")}
+# Allow the rounding margin of native float fields; display as a bounded percentage.
+FRACTION_LIMIT = 1 + 1e-6
+
 
 
 def utc(value):
@@ -72,7 +77,58 @@ def grid_point(x, y, lon, lat):
     return xi, yi, np.array([[(1-v)*(1-u), (1-v)*u], [v*(1-u), v*u]])
 
 
-def sample_silam(ds, region, url, stations, times, projection, x, y, retrieved=None):
+def mask_evidence(mask, region, projection, x, y, field, points):
+    """Use the map's static source evidence only when its grid matches this run."""
+    import numpy as np
+    if not mask or not points:
+        return {}
+    shape = (len(y), len(x))
+    geometry = [x[0], y[0], (x[-1] - x[0])/(len(x)-1), (y[-1] - y[0])/(len(y)-1)]
+    # The original Northern Europe mask predates explicit projection metadata.
+    legacy = {"pole": 26.7, "centralLon": 15} if region == "regional" else {}
+    mask_projection = mask.get("projection", legacy)
+    if (mask.get("encoding") != "2-bit little-endian, row-major y,x; 0=zero, 1=positive, 2=missing"
+            or f"/silam_{region}_pollen_v6_1/" not in mask.get("dataset","")
+            or mask.get("region",region) != region or (mask["ny"], mask["nx"]) != shape
+            or not np.allclose([mask_projection.get(k,float("nan")) for k in ("pole","centralLon")],
+                               [projection[k] for k in ("pole","centralLon")],atol=1e-5,rtol=0)
+            or not np.allclose(
+                [mask[key] for key in ("x0","y0","dx","dy")], geometry, atol=1e-6, rtol=0)):
+        return {}
+    data = mask["taxa"].get(field)
+    if not data:
+        return {}
+    packed = np.frombuffer(base64.b64decode(data["data"]),dtype=np.uint8)
+    if len(packed) != (len(x)*len(y)+3)//4:
+        return {}
+    out = {}
+    for station,(i,j,weights) in points.items():
+        indexes = (np.array([[j,j],[j+1,j+1]]) * len(x) + np.array([[i,i+1],[i,i+1]]))[weights>0]
+        out[station] = (packed[indexes//4] >> (2*(indexes%4)) & 3) == 1
+    return out
+
+
+def sample_field(variable, points, count, level=None, upper=None, evidence=None):
+    """Read each compressed plane once and keep native numeric precision."""
+    import numpy as np
+    values = {station: [] for station in points}
+    for first in range(0,count,8):
+        slabs = (slice(first,first+8),) + (() if level is None else (level,))
+        plane = np.ma.asarray(variable[slabs],dtype=float).filled(np.nan)
+        for station,(i,j,weights) in points.items():
+            needed = weights > 0
+            stencil = plane[:,j:j+2,i:i+2][:,needed]
+            good = np.isfinite(stencil) & (stencil >= 0)
+            if upper is not None:
+                good &= stencil <= upper
+            if evidence is not None:
+                evidence[station] |= np.any(good & (stencil > 0),axis=0)
+            samples = np.sum(stencil * weights[needed],axis=1)
+            values[station].extend(float(a) if ok else None for a,ok in zip(samples,np.all(good,axis=1)))
+    return values
+
+
+def sample_silam(ds, region, url, stations, times, projection, x, y, retrieved=None, source_mask=None):
     import numpy as np
     start = utc(ds.getncattr("_CoordinateModelRunDate"))
     if start != utc(ds.getncattr("SIMULATION_START_DATE")):
@@ -96,32 +152,57 @@ def sample_silam(ds, region, url, stations, times, projection, x, y, retrieved=N
         if point is None:
             continue
         i,j,weights = point
-        points[station] = (i,j,weights,weights>0)
+        points[station] = (i,j,weights)
         detail[station] = {"requested": coords, "rotated": [lon,lat], "lowerCell": [i,j]}
         sampled[station] = {}
+    phenology = {station: {} for station in points}
+    support = {station: {} for station in points}
+    field_metadata = {}
+    source_mask_used = False
     for taxon, (_, field) in TAXA.items():
-        name = "cnc_POLLEN_" + field
-        if name not in ds.variables:
-            continue
-        variable = ds[name]
-        if (variable.dimensions != ("time", "height", "rlat", "rlon") or variable.units != "number/m3"
-                or variable.cell_methods != "time: mean"):
-            raise ValueError(f"Unexpected SILAM field {name}")
-        for station in points:
-            sampled[station][taxon] = []
-        # The file stores one compressed horizontal plane per hour; read each once.
-        for first in range(0,len(times),8):
-            plane = np.ma.asarray(variable[first:first+8,int(heights[0]),:,:],dtype=float).filled(np.nan)
-            for station,(i,j,weights,needed) in points.items():
-                stencil = plane[:,j:j+2,i:i+2][:,needed]
-                valid = np.all(np.isfinite(stencil) & (stencil>=0),axis=1)
-                values = np.sum(stencil * weights[needed],axis=1)
-                sampled[station][taxon].extend(float(a) if ok else None for a,ok in zip(values,valid))
+        concentration = "cnc_POLLEN_" + field
+        if concentration in ds.variables:
+            variable = ds[concentration]
+            if (variable.dimensions != ("time", "height", "rlat", "rlon") or variable.units != "number/m3"
+                    or variable.cell_methods != "time: mean"):
+                raise ValueError(f"Unexpected SILAM field {concentration}")
+            result = sample_field(variable,points,len(times),level=int(heights[0]))
+            for station in points:
+                sampled[station][taxon] = result[station]
+        evidence = mask_evidence(source_mask,region,projection,x,y,field,points)
+        source_mask_used |= bool(evidence)
+        for station,(_,_,weights) in points.items():
+            evidence.setdefault(station,np.zeros(np.count_nonzero(weights),dtype=bool))
+        for key,(prefix,units) in PHENOLOGY.items():
+            name = prefix + "_POLLEN_" + field
+            if name not in ds.variables:
+                continue
+            variable = ds[name]
+            if (variable.dimensions != ("time","rlat","rlon") or variable.units != units
+                    or getattr(variable,"cell_methods",None) != "time: mean"
+                    or getattr(variable,"grid_mapping",None) != "rp"):
+                print(f"{region}: skipping incompatible phenology field {name}",flush=True)
+                continue
+            left = key == "pollenLeft"
+            result = sample_field(variable,points,len(times),upper=FRACTION_LIMIT if left else None,
+                                  evidence=evidence if left else None)
+            field_metadata.setdefault(taxon,{})[key] = {
+                "variable": name, "units": units, "dimensions": list(variable.dimensions),
+                "cellMethods": variable.cell_methods, "timeConvention": "one-hour mean ending at valid time",
+                "validRange": [0,1] if left else [0,None],
+            }
+            for station in points:
+                phenology[station].setdefault(taxon,{})[key] = result[station]
+        for station,positive in evidence.items():
+            support[station][taxon] = bool(positive.all())
     return {"schema": 1, "source": region, "issuedAt": start.isoformat(),
             "retrievedAt": (retrieved or datetime.now(timezone.utc)).isoformat(), "units": UNITS,
             "model": ds.source, "endpoint": url, "heightM": 12.5, "sampling": "rotated bilinear",
             "timeConvention": "preceding one-hour mean ending at valid time",
             "positions": detail, "times": times, "stations": sampled,
+            "phenology": phenology, "phenologyFields": field_metadata, "phenologySupport": support,
+            "supportMethod": "all positive-weight corners evidenced by positive run pollen-left or matching map mask",
+            "sourceMaskTime": source_mask.get("timestamp") if source_mask_used else None,
             "taxa": {taxon: value[0] for taxon,value in TAXA.items()}}
 
 
@@ -213,67 +294,100 @@ def upload_vintage(path, tag, title, notes):
     subprocess.run([*args, "upload", tag, str(path)], check=True)
 
 
-def ingest(state, vintage):
+def update_index(index, times, values, maximum, known, stamp):
+    for timestamp, value in zip(times,values):
+        # Before retrieval/issuance we cannot verify it was a forecast for that hour.
+        if not finite(value) or (maximum is not None and value > maximum) or timestamp < known:
+            continue
+        rows = index(timestamp)
+        key = timestamp.isoformat()
+        previous, latest = rows.setdefault(key, [None,None])
+        row = [value,*stamp]
+        if timestamp - known <= timedelta(hours=24) and (
+            previous is None or known < utc(previous[1] or previous[2])
+        ):
+            previous = row
+        if latest is None or known > utc(latest[1] or latest[2]) or (
+            known == utc(latest[1] or latest[2]) and utc(stamp[1]) >= utc(latest[2])
+        ):
+            latest = row
+        rows[key] = [previous,latest]
+
+
+def ingest(state, vintage, phenology_index=None):
     source = vintage["source"]
     issued = vintage["issuedAt"]
     times = [utc(t) for t in vintage["times"]]
     if not any(finite(value) for site in vintage["stations"].values() for values in site.values() for value in values):
         print(f"{source}: no finite values returned", flush=True)
-    for station, fields in vintage["stations"].items():
+    for station in dict.fromkeys([*vintage["stations"], *vintage.get("phenology",{})]):
         retrieved = vintage.get("positions",{}).get(station,{}).get("retrievedAt",vintage["retrievedAt"])
         known = utc(issued or retrieved)
         stamp = [issued,retrieved]
-        for taxon, values in fields.items():
+        for taxon, values in vintage["stations"].get(station,{}).items():
             key = vintage["taxa"].get(taxon)
-            if not key:
+            if key:
+                update_index(lambda t: state.setdefault(str(t.year),{}).setdefault(station,{})
+                             .setdefault(key,{}).setdefault(source,{}),
+                             times,values,None,known,stamp)
+        if phenology_index is None or source not in ("regional","europe"):
+            continue
+        for taxon, fields in vintage.get("phenology",{}).get(station,{}).items():
+            key = vintage["taxa"].get(taxon)
+            supported = vintage.get("phenologySupport",{}).get(station,{}).get(taxon)
+            if not key or not supported:
                 continue
-            for time, value in zip(times,values):
-                # Before retrieval/issuance we cannot verify it was a forecast for that hour.
-                if not finite(value) or time < known:
-                    continue
-                rows = (state.setdefault(str(time.year), {}).setdefault(station, {})
-                        .setdefault(key, {}).setdefault(source, {}))
-                previous, latest = rows.setdefault(time.isoformat(), [None,None])
-                row = [value, *stamp]
-                if time - known <= timedelta(hours=24) and (
-                    previous is None or known < utc(previous[1] or previous[2])
-                ):
-                    previous = row
-                if latest is None or known > utc(latest[1] or latest[2]) or (
-                    known == utc(latest[1] or latest[2]) and utc(retrieved) >= utc(latest[2])
-                ):
-                    latest = row
-                rows[time.isoformat()] = [previous,latest]
+            for field,values in fields.items():
+                if field in PHENOLOGY:
+                    update_index(lambda t: phenology_index.setdefault(str(t.year),{}).setdefault(station,{})
+                                 .setdefault(key,{}).setdefault(field,{}).setdefault(source,{}),
+                                 times,values,FRACTION_LIMIT if field == "pollenLeft" else None,known,stamp)
 
 
-def publish(state, dest, now):
+def publish(state, dest, now, phenology_index=None):
+    phenology_index = phenology_index or {}
     years = {}
-    for year, sites in state.items():
-        for station, taxa in sites.items():
-            vintages, index, series = [], {}, {}
-            for taxon, sources in taxa.items():
-                for source, rows in sources.items():
-                    result = []
-                    for time, (first, latest) in sorted(rows.items()):
-                        # Prefer earliest issued within the first-day window once the hour has passed.
-                        row = first if utc(time) < now else latest
-                        if row is None:
-                            continue
-                        value, *stamp = row
-                        key = tuple(stamp)
-                        if key not in index:
-                            index[key] = len(vintages)
-                            vintages.append(stamp)
-                        offset = int((utc(time) - datetime(int(year),1,1,tzinfo=timezone.utc)).total_seconds() // 3600)
-                        result.append([offset,value,index[key]])
-                    if result:
-                        series.setdefault(taxon, {})[source] = result
-            if series:
-                years.setdefault(year, []).append(station)
+
+    def series_from(sites):
+        series = {}
+        for taxon,sources in sites.items():
+            for source,rows in sources.items():
+                result = []
+                for timestamp,(first,latest) in sorted(rows.items()):
+                    time = utc(timestamp)
+                    # Preserve the existing first-day policy for past hours.
+                    row = first if time < now else latest
+                    if row is None:
+                        continue
+                    value,*stamp = row
+                    key = tuple(stamp)
+                    if key not in index:
+                        index[key] = len(vintages)
+                        vintages.append(stamp)
+                    offset = int((time-epoch).total_seconds() // 3600)
+                    result.append([offset,value,index[key]])
+                if result:
+                    series.setdefault(taxon,{})[source] = result
+        return series
+
+    for year in dict.fromkeys([*state, *phenology_index]):
+        epoch = datetime(int(year),1,1,tzinfo=timezone.utc)
+        sites, states = state.get(year,{}),phenology_index.get(year,{})
+        for station in dict.fromkeys([*sites,*states]):
+            vintages,index = [],{}
+            series = series_from(sites.get(station,{}))
+            phenology = {}
+            for field in PHENOLOGY:
+                for taxon,sources in series_from({taxon: fields[field] for taxon,fields in states.get(station,{}).items()
+                                                  if field in fields}).items():
+                    phenology.setdefault(taxon,{})[field] = sources
+            if series or phenology:
+                years.setdefault(year,[]).append(station)
                 write_json(dest/year/station/"pollen-models.json", {"schema": 1, "year": int(year),
-                           "regionId": station, "vintages": vintages, "series": series})
+                           "regionId": station, "vintages": vintages, "series": series, "phenology": phenology})
     write_json(dest/"pollen-models-metadata.json", {"schema": 1, "years": years, "sources": SOURCES,
-               "units": UNITS, "selectedAt": now.isoformat()})
+               "units": UNITS, "selectedAt": now.isoformat(),
+               "phenologyUnits": {key: units for key,(_,units) in PHENOLOGY.items()}})
 
 
 def main():
@@ -285,7 +399,9 @@ def main():
     parser.add_argument("--publish-only", action="store_true")
     parser.add_argument("--write-releases", action="store_true")
     args = parser.parse_args()
-    state = read_gzip(args.archive)["years"] if args.archive.exists() else {}
+    snapshot = read_gzip(args.archive) if args.archive.exists() else {}
+    state = snapshot.get("years",{})
+    phenology_index = snapshot.get("phenologyYears",{})
     if args.publish_only and not args.archive.exists():
         return 1
     if not args.publish_only:
@@ -303,7 +419,7 @@ def main():
                 except (OSError,subprocess.CalledProcessError) as error:
                     print(f"Could not archive {path.name}: {error}", flush=True)
                     return
-            ingest(state, vintage)
+            ingest(state, vintage, phenology_index)
 
         for path in paths:
             try:
@@ -314,10 +430,10 @@ def main():
             persist(collect_cams(station_coordinates(metadata)))
         except ValueError as error:
             print(f"CAMS unavailable: {error}", flush=True)
-        if not state:
+        if not state and not phenology_index:
             return 1
-        json_gzip(args.archive, {"schema": 1, "years": state})
-    publish(state, args.site, datetime.now(timezone.utc))
+        json_gzip(args.archive, {"schema": 1, "years": state, "phenologyYears": phenology_index})
+    publish(state, args.site, datetime.now(timezone.utc), phenology_index)
     return 0
 
 

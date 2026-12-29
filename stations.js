@@ -15,6 +15,10 @@ function initStationViewer() {
   const weatherStatus = byId('stationWeatherStatus');
   const onsetChart = byId('stationOnsetChart');
   const onsetStatus = byId('stationOnsetStatus');
+  const phenology = [
+    {field:'heatSum', target:byId('stationHeatChart'), status:byId('stationHeatStatus'), label:'Heat sum'},
+    {field:'pollenLeft', target:byId('stationLeftChart'), status:byId('stationLeftStatus'), label:'Pollen left'},
+  ];
   const modelStatus = byId('stationPollenModelStatus');
   const controls = byId('stationControls');
   const files = new Map();
@@ -24,7 +28,6 @@ function initStationViewer() {
   const views = {
     pollen: {button: 'stationPollenTab', panel: 'stationPollenView', target: chart, message: status, label: 'pollen observations'},
     weather: {button: 'stationWeatherTab', panel: 'stationWeatherView', target: weatherChart, message: weatherStatus, label: 'station weather'},
-    onset: {button: 'stationOnsetTab', panel: 'stationOnsetView', target: onsetChart, message: onsetStatus, label: 'onset probabilities'},
   };
   const pollenToggles = {silam: 'stationSilam', cams: 'stationCams', overlap: 'stationOverlap', daily: 'stationPollenDaily'};
   let renderId = 0;
@@ -90,11 +93,10 @@ function initStationViewer() {
     ] : []))];
   }
 
-  async function pollenForecastFiles(id, days, settings) {
-    if (!settings.silam && !settings.cams) return {files: [], partial: false};
-    const meta = await getJSON('./stations/pollen-models-metadata.json');
-    const result = await Promise.allSettled(selectedYears(days,'pollen-models').filter(key => meta.years[key]?.includes(id))
-      .map(key => fileFor(id,key,'pollen-models')));
+  async function indexedFiles(id, days, kind) {
+    const meta = await getJSON(`./stations/${kind}-metadata.json`);
+    const result = await Promise.allSettled(selectedYears(days,kind).filter(key => meta.years[key]?.includes(id))
+      .map(key => fileFor(id,key,kind)));
     return {files: result.filter(row => row.status === 'fulfilled').map(row => row.value),
       partial: result.some(row => row.status === 'rejected')};
   }
@@ -106,6 +108,14 @@ function initStationViewer() {
     const {target, message, label} = views[selectedMode];
     const current = () => generation === renderId && !panels[1].hidden;
     target.hidden = true;
+    if (isPollen) {
+      onsetChart.hidden = true;
+      onsetStatus.textContent = '';
+      for (const field of phenology) {
+        field.target.hidden = true;
+        field.status.textContent = '';
+      }
+    }
     message.textContent = `Loading ${label}…`;
     try {
       const now = Date.now();
@@ -143,13 +153,16 @@ function initStationViewer() {
       const days = StationCharts.daysBetween(start.value, end.value);
       const selectedTaxon = taxon.value;
       let plot;
+      const extraPlots = [];
       if (isPollen) {
         const years = selectedYears(days, selectedMode)
           .filter(key => meta.years[key]?.stationsWithData.includes(id));
         const settings = Object.fromEntries(Object.entries(pollenToggles).map(([key,control]) => [key,byId(control).checked]));
-        const [observed, models] = await Promise.all([
+        const onsetModel = StationForecastCharts.onsetTaxon(selectedTaxon);
+        const [observed, models, onset] = await Promise.all([
           Promise.allSettled(years.map(key => fileFor(id,key,'pollen'))),
-          pollenForecastFiles(id,days,settings).catch(() => null),
+          indexedFiles(id,days,'pollen-models').catch(() => null),
+          onsetModel ? indexedFiles(id,days,'onset').catch(() => null) : null,
         ]);
         if (!current()) return;
         const values = observed.filter(row => row.status === 'fulfilled').map(row => row.value);
@@ -168,7 +181,36 @@ function initStationViewer() {
           : (visible ? 'Dotted lines show archived hourly model values. Solid lines show forecasts. Daily model means require every local hour.'
           : settings.cams || settings.silam ? 'No model values for these dates and this pollen type.' : '') +
             (models.partial ? ' Some model files are unavailable.' : '');
-      } else if (selectedMode === 'weather') {
+        if (!onsetModel) {
+          onsetStatus.textContent = 'P(onset) unavailable for this taxon.';
+        } else if (!onset) {
+          onsetStatus.textContent = 'Could not load onset probabilities.';
+        } else {
+          const onsetPlot = StationForecastCharts.onsetPlot(days,onset.files,now,compact.matches,onsetModel);
+          const caveat = onsetModel === 'hazel' ? ' Hazel M7 has a provisional risk window.'
+            : ' Birch M7 validation is limited to Sweden.';
+          onsetStatus.textContent = (onsetPlot.available
+            ? 'Dashed lines use forecast weather. Solid lines show historical estimates. Grey bands indicate missing predictions.'
+            : 'No onset predictions in this date range.') + caveat +
+              (onset.partial ? ' Some onset files are unavailable.' : '');
+          extraPlots.push([onsetChart,onsetPlot]);
+        }
+        for (const panel of phenology) {
+          const field = StationForecastCharts.phenologyPlot(days,models?.files ?? [],selectedTaxon,
+            panel.field,now,compact.matches,settings.overlap);
+          if (!models) panel.status.textContent = 'Could not load SILAM phenology files.';
+          else if (!field.available) panel.status.textContent = `${panel.label} unavailable for this taxon, station or date range.`;
+          else {
+            panel.status.textContent = field.anchored
+              ? 'Dashed European forecast transfers changes from the last Northern Europe hour.'
+              : 'Native SILAM values. Dotted lines show archived forecast hours.';
+            if (field.handovers.length) panel.status.textContent += ' The purple line marks the handover.';
+            if (field.held) panel.status.textContent += ' Where the European stock was zero at handover, the Northern Europe value is held.';
+            if (models.partial) panel.status.textContent += ' Some SILAM files are unavailable.';
+          }
+          extraPlots.push([panel.target,field]);
+        }
+      } else {
         const weather = await getJSON('./stations/weather-metadata.json');
         if (!current()) return;
         const years = selectedYears(days, selectedMode).filter(key => weather.years[key]?.includes(id));
@@ -179,23 +221,14 @@ function initStationViewer() {
           ({label, color: plot.sourceColors[index]})));
         message.textContent = `${meta.stations[id].name} · ` +
           (plot.available ? 'Hourly model data. Hover timestamps are UTC.' : 'No weather data in this date range.');
-      } else {
-        const archive = await getJSON('./stations/onset-metadata.json');
-        if (!current()) return;
-        const years = selectedYears(days,'onset').filter(key => archive.years[key]?.includes(id));
-        const available = await Promise.allSettled(years.map(key => fileFor(id,key,'onset')));
-        if (!current()) return;
-        const values = available.filter(row => row.status === 'fulfilled').map(row => row.value);
-        plot = StationForecastCharts.onsetPlot(days,values,now,compact.matches);
-        message.textContent = `${meta.stations[id].name} · ` + (plot.available
-          ? 'Dashed lines use forecast weather. Solid lines show historical model estimates.'
-          : 'No onset predictions in this date range.') +
-          (available.some(row => row.status === 'rejected') ? ' Some onset files are unavailable.' : '');
       }
       if (typeof Plotly === 'undefined') throw Error('Plotting library unavailable');
-      target.hidden = false;
-      await Plotly.react(target, plot.traces, plot.layout, options);
-      if (current()) await Plotly.Plots.resize(target);
+      await Promise.all([[target,plot],...extraPlots].map(async ([element,figure]) => {
+        if (!current()) return;
+        element.hidden = false;
+        await Plotly.react(element,figure.traces,figure.layout,options);
+        if (current()) await Plotly.Plots.resize(element);
+      }));
     } catch (error) {
       if (!current()) return;
       target.hidden = true;

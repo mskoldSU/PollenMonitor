@@ -87,10 +87,63 @@ for (const [date,hours] of [['2026-03-29',23],['2026-10-25',25]]) {
 const current = models.onsetPlot(days,[
   {year:2026,series:{hazel:{'2026-12-31':[null,0.9,['era5_seamless'],'after-risk']}}},
   {year:2027,series:{hazel:{'2027-01-01':[0.1,0.1,['forecast'],'risk'],'2027-01-02':[null,null,[],'unavailable']}}},
-],now,false);
+],now,false,'hazel');
 same(current.layout.xaxis.range,pollen.layout.xaxis.range);
 assert.equal(current.available,2);
 assert.equal(current.traces.length,2);
 assert.ok(current.traces[1].y.includes(0.1) && current.traces[1].y.includes(null));
 assert.ok(current.traces.every(trace => trace.x.includes(null)));
 console.log('Pollen vintage presentation, daily means, new-season breaks and onset axes passed.');
+
+const northID = ['2026-03-19T00:00:00Z','2026-03-19T06:00:00Z'];
+const euID = ['2026-03-19T00:00:00Z','2026-03-19T06:20:00Z'];
+const transfer = Date.parse('2026-03-21T00:00:00Z');
+const pair = (time,value,vintage) => [time,{value,vintage}];
+const regional = new Map([pair(transfer,50,northID)]);
+const european = new Map([pair(transfer,150,euID),pair(transfer+ms,155,euID),pair(transfer+2*ms,1,euID)]);
+const heat = models.phenologyExtension(regional,european,'heatSum');
+assert.equal(heat.adjusted.get(transfer+ms).value,55);
+assert.equal(heat.adjusted.get(transfer+ms).native,155);
+assert.equal(heat.raw.get(transfer+2*ms).value,1);
+same(heat.handovers,[transfer+ms]);
+const pollenLeft = models.phenologyExtension(new Map([pair(transfer,0.6,northID)]),
+  new Map([pair(transfer,0.8,euID),pair(transfer+ms,0.4,euID),pair(transfer+2*ms,0,euID)]),'pollenLeft');
+assert.equal(pollenLeft.adjusted.get(transfer+ms).value,0.3);
+assert.equal(pollenLeft.adjusted.get(transfer+2*ms).value,0);
+const missingOverlap = models.phenologyExtension(regional,new Map([pair(transfer+ms,60,euID)]),'heatSum');
+assert.equal(missingOverlap.raw.get(transfer+ms).value,60);
+assert.equal(missingOverlap.adjusted.size,0);
+const held = models.phenologyExtension(new Map([pair(transfer,0.6,northID)]),
+  new Map([pair(transfer,0,euID),pair(transfer+ms,0,euID),pair(transfer+2*ms,0.4,euID)]),'pollenLeft');
+assert.equal(held.adjusted.get(transfer+ms).value,0.6);
+assert.equal(held.adjusted.get(transfer+ms).held,true);
+assert.equal(held.raw.get(transfer+2*ms).value,0.4);
+const march = chart.daysBetween('2026-03-20','2026-03-30');
+const offset = (transfer-Date.UTC(2026,0,1))/ms;
+const files = [{year:2026,vintages:[northID,euID],phenology:{t:{pollenLeft:{
+  regional:[[offset,0.6,0]],europe:[[offset,0.8,1],[offset+1,0.4,1]],
+}}}}];
+const forecast = models.phenologyPlot(march,files,'t','pollenLeft',transfer-2*ms,false,false);
+same(forecast.layout.yaxis.range,[0,100]);
+same(forecast.layout.xaxis.range,chart.axis(march,false).range);
+assert.equal(forecast.traces.find(t=>t.name.includes('anchored')).y[0],30);
+const overlap = models.phenologyPlot(march,files,'t','pollenLeft',transfer-2*ms,false,true);
+same(overlap.traces.find(t=>t.name.includes('Europe · native')).y,[80,40]);
+assert.equal(models.phenologyPlot(march,[{year:2026,series:{}}],'t','pollenLeft',now,false,false).available,0);
+assert.equal(models.onsetTaxon('2a2a2a2a-2a2a-4a2a-aa2a-2a313a323332'),'birch');
+assert.equal(models.onsetTaxon('2a2a2a2a-2a2a-4a2a-aa2a-2a313a323233'),'hazel');
+assert.equal(models.onsetTaxon('2a2a2a2a-2a2a-4a2a-aa2a-2a313a323236'),undefined);
+assert.equal(models.onsetTaxon('no-taxon'),undefined);
+console.log('Taxon-specific M7, native and adjusted phenology, shared ranges and legacy files passed.');
+const yearEnd = Date.parse('2026-12-31T00:00:00Z');
+const lastRun = ['2026-12-29T00:00:00Z','2026-12-29T05:30:00Z'];
+const crossing = new Map(Array.from({length:26},(_,i) => pair(yearEnd+i*ms,200+i,lastRun)));
+const anchoredCrossing = models.phenologyExtension(new Map([pair(yearEnd,60,lastRun)]),crossing,'heatSum');
+assert.equal(anchoredCrossing.adjusted.get(yearEnd+23*ms).value,83);
+assert.equal(anchoredCrossing.raw.get(yearEnd+24*ms).value,224);
+const prior = models.onsetPlot(days,[{year:2026,series:{
+  birch:{'2026-12-28':[0,0,[],'before-risk']},
+  hazel:{'2026-12-28':[0,0.5,['era5_seamless'],'risk']},
+}}],now,false,'birch');
+assert.equal(prior.available,1);
+assert.ok(prior.traces.every(t=>t.name.startsWith('Birch')));
