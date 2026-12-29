@@ -30,7 +30,10 @@ const pollen = chart.pollenPlot(days, values, grass, {}, now);
 same(pollen.traces[0].y, [0,9,null,null,null,null]);
 same(pollen.traces[1].y, [0,null,null,null,null,null]);
 assert.equal(pollen.layout.yaxis.tickvals[0], 0);
-assert.equal(pollen.layout.yaxis.ticktext.at(-1), '81');
+same(pollen.layout.yaxis.ticktext, ['0', '10']);
+assert.equal(pollen.traces[0].opacity, 0.4);
+assert.equal(pollen.layout.shapes[0].x0, '2026-12-29T23:00:00.000Z');
+assert.equal(pollen.layout.shapes[0].x1, pollen.layout.xaxis.range[1]);
 assert.equal(chart.circularMean([350,10]) < 0.001, true);
 assert.equal(chart.circularMean([0,180]), null);
 
@@ -41,11 +44,19 @@ for (const [date, count] of [['2026-03-29',23], ['2026-10-25',25]]) {
   assert.equal(chart.dailyWeather(rows.slice(1), row=>row.value,true).has(date), false);
 }
 const weather = chart.weatherPlot(days, [
-  {year:2026, firstHour:8759, retrievedAt:['2026-12-28T05:00:00Z'], hours:[[1,0,4]]},
-  {year:2027, firstHour:0, retrievedAt:['2026-12-29T05:00:00Z'], hours:[[2,0,5]]},
-], {variables:['temperature_2m'],sources:['ERA5','Recent','Forecast']}, now);
+  {year:2026, firstHour:8759, retrievedAt:['2026-12-28T05:00:00Z'], hours:[[1,0,4,0.3]]},
+  {year:2027, firstHour:0, retrievedAt:['2026-12-29T05:00:00Z'], hours:[[2,0,5,null]]},
+], {variables:['temperature_2m','rain'],sources:['ERA5','Recent','Forecast']}, now, false, true);
 same(weather.layout.xaxis.range, pollen.layout.xaxis.range);
+same(weather.layout.xaxis6.range, pollen.layout.xaxis.range);
+same(weather.layout.xaxis.domain, weather.layout.xaxis3.domain);
+same(weather.layout.yaxis.domain, weather.layout.yaxis2.domain);
+assert.notEqual(weather.layout.xaxis.domain[0], weather.layout.xaxis2.domain[0]);
 assert.equal(weather.traces[0].y[weather.traces[0].x.indexOf('2026-12-31T23:00:00.000Z')], 4);
 assert.equal(weather.traces[0].y[weather.traces[0].x.indexOf('2027-01-01T00:00:00.000Z')], 5);
+const rain = weather.traces[3];
+const rainStart = rain.y.indexOf(0.3);
+same(rain.x.slice(rainStart, rainStart + 2), ['2026-12-31T22:00:00.000Z', '2026-12-31T23:00:00.000Z']);
+same(rain.y.slice(rainStart, rainStart + 3), [0.3, 0.3, null]);
 assert.equal(weather.traces.length, 7);
 console.log('Station chart data, taxon bounds, shared axes and date/DST behavior passed.');

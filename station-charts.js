@@ -10,6 +10,7 @@ const StationCharts = (() => {
   const hourParts = new Intl.DateTimeFormat('sv-SE', {
     timeZone: zone, hour: '2-digit', hourCycle: 'h23',
   });
+  const dateLabels = new Intl.DateTimeFormat('en-GB', {timeZone: 'UTC', day: 'numeric', month: 'short'});
   const localDay = time => dateParts.format(time);
   const iso = time => new Date(time).toISOString();
   const dayOffset = (date, offset) => iso(Date.parse(date) + offset * day).slice(0, 10);
@@ -64,15 +65,6 @@ const StationCharts = (() => {
     });
   }
 
-  function squareRootTicks(maximum) {
-    const top = Math.sqrt(Math.max(1, maximum));
-    const step = Math.max(1, Math.ceil(top / 5));
-    const roots = Array.from({length: Math.floor(top / step) + 1}, (_, i) => i * step);
-    if (roots.at(-1) < top && maximum > 1) roots.push(top);
-    return {tickmode: 'array', tickvals: roots,
-      ticktext: roots.map(root => Math.round(root ** 2).toLocaleString('en'))};
-  }
-
   function pollenSeries(days, files, taxon, today) {
     const measurements = new Map();
     for (const file of files) {
@@ -88,14 +80,16 @@ const StationCharts = (() => {
     return {
       type: 'date', fixedrange: true, tickmode: 'array',
       tickvals: ticks.map(date => iso(localHour(date, 12))),
-      ticktext: ticks.map(date => date.slice(5)),
+      ticktext: ticks.map(date => dateLabels.format(Date.parse(date))),
       range: [iso(localHour(days[0])), iso(localHour(dayOffset(days.at(-1), 1)))],
       title: 'Date (Europe/Stockholm)', automargin: true,
     };
   }
 
-  const nowLine = now => ({type: 'line', xref: 'x', yref: 'paper', x0: iso(now), x1: iso(now),
-    y0: 0, y1: 1, line: {color: '#51467f', dash: 'dot', width: 1.5}});
+  const nowLine = (now, xref = 'x', yref = 'paper') => ({
+    type: 'line', xref, yref, x0: iso(now), x1: iso(now),
+    y0: 0, y1: 1, line: {color: '#666c73', width: 1.25},
+  });
 
   function pollenPlot(days, values, bounds, levelNames, now, compact = false) {
     const x = days.map(date => iso(localHour(date, 12)));
@@ -107,21 +101,32 @@ const StationCharts = (() => {
     const customdata = values.map((value, i) => value === null
       ? null : [days[i], value, formatHover(value)]);
     const hovertemplate = '%{customdata[0]}<br>%{customdata[1]} particles/m³<br>%{customdata[2]}<extra></extra>';
+    const timeAxis = axis(days, compact);
+    const missingFrom = values.findLastIndex(value => value !== null) + 1;
+    const shapes = [];
+    if (missingFrom < days.length) shapes.push({
+      type: 'rect', xref: 'x', yref: 'paper', x0: iso(localHour(days[missingFrom])), x1: timeAxis.range[1],
+      y0: 0, y1: 1, fillcolor: '#f1f2f3', line: {width: 0}, layer: 'below',
+    });
+    shapes.push(nowLine(now));
+    const top = Math.sqrt(Math.max(12, ...values)) * 1.05;
+    const ticks = [0, 10, 100, 1000, 10000].filter(value => Math.sqrt(value) <= top);
     return {
       traces: [{
         type: 'bar', x, y: values.map(value => value === null ? null : Math.sqrt(value)),
-        width: days.map(date => (localHour(dayOffset(date, 1)) - localHour(date)) * 0.7),
+        width: days.map(date => (localHour(dayOffset(date, 1)) - localHour(date)) * 0.9),
         marker: {color: values.map(value => value === null ? neutral.color : level(value, bounds).color)},
+        opacity: 0.4,
         customdata, hovertemplate,
       }, {
         type: 'scatter', mode: 'markers', x, y: values.map(value => value === 0 ? 0 : null),
         marker: {symbol: 'circle-open', color: classes[0].color, size: 6}, cliponaxis: false,
         customdata, hovertemplate,
       }],
-      layout: {showlegend: false, margin: {l: 80, r: 24, t: 12, b: 55}, xaxis: axis(days, compact),
-        yaxis: {title: 'Daily concentration (particles/m³)', rangemode: 'tozero',
-          fixedrange: true, ...squareRootTicks(Math.max(0, ...values))},
-        shapes: [nowLine(now)]},
+      layout: {showlegend: false, margin: {l: 80, r: 24, t: 12, b: 55}, xaxis: timeAxis,
+        yaxis: {title: 'Daily concentration (particles/m³)', range: [0, top],
+          fixedrange: true, tickmode: 'array', tickvals: ticks.map(Math.sqrt), ticktext: ticks.map(String)},
+        shapes},
     };
   }
 
@@ -168,7 +173,7 @@ const StationCharts = (() => {
     return Math.hypot(north, east) < 1e-8 ? null : (Math.atan2(east, north) / rad + 360) % 360;
   }
 
-  function weatherPlot(days, files, meta, now, compact = false) {
+  function weatherPlot(days, files, meta, now, compact = false, wide = false) {
     const rows = weatherHours(files, days);
     const column = Object.fromEntries(meta.variables.map((name, i) => [name, i]));
     const read = key => row => row.values?.[column[key]] ?? null;
@@ -177,80 +182,114 @@ const StationCharts = (() => {
     const annotations = [];
     const shapes = [];
     const xaxis = axis(days, compact);
-    const layout = {xaxis: {...xaxis, anchor: 'y6', showgrid: false}, showlegend: false, hovermode: 'closest',
-      margin: {l: 80, r: 24, t: 12, b: 55}, annotations, shapes};
-    const panels = [
-      {title: '2 m temperature (°C)', baseline: true,
-        lines: [['temperature_2m', 'Temperature', '°C', 'steelblue']]},
-      {title: '10 m wind (m/s)',
-        lines: [['wind_speed_10m', 'Wind speed', 'm/s', '#24638e'], ['wind_gusts_10m', 'Gusts', 'm/s', '#6b7280', 'dash']]},
-      {title: 'Rain (mm/h)', lines: [['rain', 'Rain, preceding hour', 'mm/h', '#3179a6', 'solid', 'tozeroy']]},
-      {title: '2 m humidity (%)', range: [0, 100],
-        lines: [['relative_humidity_2m', 'Relative humidity', '%', '#248381']]},
-      {title: 'Direct radiation (W/m²)', lines: [['direct_radiation', 'Direct radiation', 'W/m²', '#aa6d14']]},
-      {title: 'VPD (kPa)', baseline: true, lines: [['vapour_pressure_deficit', 'Vapour pressure deficit', 'kPa', '#894785']]},
+    const layout = {showlegend: false, hovermode: 'closest',
+      margin: {l: 63, r: 24, t: 35, b: 26}, annotations, shapes};
+    const panelList = [
+      {title: '2 m air temperature (°C)', baseline: true,
+        lines: [['temperature_2m', 'Air temperature', '°C']]},
+      {title: '10 m wind speed and gusts (m/s)',
+        lines: [['wind_speed_10m', 'Wind speed', 'm/s'], ['wind_gusts_10m', 'Gusts', 'm/s', true]]},
+      {title: 'Rain (mm/h) and precipitation probability (%)',
+        lines: [['rain', 'Rain, preceding hour', 'mm/h']]},
+      {title: '2 m relative humidity (%)', range: [0, 100], baseline: true,
+        lines: [['relative_humidity_2m', 'Relative humidity', '%']]},
+      {title: 'Direct radiation (W/m²) and low cloud cover (%)', baseline: true,
+        lines: [['direct_radiation', 'Direct radiation', 'W/m²']]},
+      {title: 'Vapour pressure deficit (kPa)', baseline: true,
+        lines: [['vapour_pressure_deficit', 'Vapour pressure deficit', 'kPa']]},
     ];
-    const x = rows.map(row => iso(row.time));
-    for (const [i, panel] of panels.entries()) {
-      const id = i === 0 ? 'y' : `y${i + 1}`;
-      const top = 1 - i / panels.length;
-      layout[`yaxis${i ? i + 1 : ''}`] = {
-        anchor: 'x', domain: [top - 0.133, top - 0.025], title: {text: panel.title, font: {size: 11}},
-        fixedrange: true, nticks: 4, range: panel.range, rangemode: i === 0 ? 'normal' : 'tozero',
-        zeroline: false, automargin: true,
-      };
-      if (panel.baseline) shapes.push({type: 'line', xref: 'paper', yref: id, x0: 0, x1: 1,
-        y0: 0, y1: 0, line: {color: '#707781', dash: 'dash', width: 1}});
-      for (const [key, label, unit, color, dash = 'solid', fill] of panel.lines) {
-        traces.push({type: 'scatter', mode: 'lines', x, y: rows.map(read(key)), yaxis: id,
-          connectgaps: false, line: {color, dash}, fill,
-          customdata: rows.map(row => [meta.sources[row.source], row.retrieved]),
-          hovertemplate: `%{x|%Y-%m-%d %H:%M} UTC<br>${label}: %{y} ${unit}<br>%{customdata[0]}<br>Retrieved %{customdata[1]}<extra></extra>`});
-      }
-    }
-
-    function label(time, panel, text, extras = {}) {
-      annotations.push({x: iso(time), xref: 'x', yref: 'paper', y: 1 - panel / 6 - 0.009,
-        showarrow: false, text, font: {size: 10, color: '#33444e'}, ...extras});
-    }
+    const columns = wide ? 2 : 1;
+    const rowCount = panelList.length / columns;
+    const gridGaps = wide ? 0.21 : 0.20;
+    const tickSet = new Set(xaxis.tickvals);
     const probability = dailyWeather(rows, read('precipitation_probability'), true);
     const lowCloud = dailyWeather(rows.slice(0, -1), read('cloud_cover_low'));
-    const tickSet = new Set(xaxis.tickvals);
-    for (const date of days) {
-      const noon = localHour(date, 12);
-      if (!tickSet.has(iso(noon))) continue;
-      const prob = probability.get(date), cloud = lowCloud.get(date);
-      if (prob) label(noon, 2, `${Math.max(...prob)}%`);
-      if (cloud) label(noon, 4, `${Math.round(cloud.reduce((a, b) => a + b, 0) / cloud.length)}%`);
-    }
-    const wind = read('wind_direction_10m');
-    const windStep = days.length <= 16 && !compact ? 12
-      : Math.max(24, Math.ceil(days.length / (compact ? 7 : 14)) * 24);
-    for (let i = 0; i < rows.length - 1; i += windStep) {
-      const block = rows.slice(i, Math.min(i + windStep, rows.length - 1));
-      const angles = block.map(wind).filter(value => value !== null);
-      const direction = angles.length >= block.length * 0.75 ? circularMean(angles) : null;
-      if (direction !== null) label(block[Math.floor(block.length / 2)].time, 1, '↑',
-        {textangle: direction - 180, font: {size: 14, color: '#33444e'}});
+
+    const sourceBands = [];
+    for (let first = 0, i = 1; i < rows.length; i++) {
+      if (rows[i].source === rows[first].source && i < rows.length - 1) continue;
+      if (rows[first].source !== undefined) sourceBands.push({
+        start: rows[first].time, end: rows[i].time, source: rows[first].source,
+        forecastStarts: first > 0 && rows[first].source === 2,
+      });
+      first = i;
     }
 
-    let start = 0;
-    for (let i = 1; i < rows.length; i++) {
-      if (rows[i].source === rows[start].source && i < rows.length - 1) continue;
-      const source = rows[start].source;
-      if (source !== undefined) shapes.push({
-        type: 'rect', xref: 'x', yref: 'paper', x0: x[start], x1: x[i], y0: 0, y1: 1,
-        fillcolor: sourceColors[source], opacity: 0.55, line: {width: 0}, layer: 'below',
-      });
-      if (rows[i].source === 2 && i < rows.length - 1) shapes.push({
-        type: 'line', xref: 'x', yref: 'paper', x0: x[i], x1: x[i], y0: 0, y1: 1,
-        line: {color: '#89692c', dash: 'dash', width: 1},
-      });
-      start = i;
+    function label(time, xref, yref, text, extras = {}) {
+      annotations.push({x: iso(time), xref, yref, y: 0.93, showarrow: false,
+        text, font: {size: 11, color: '#28343b'}, ...extras});
     }
-    for (const tick of xaxis.tickvals) shapes.push({type: 'line', xref: 'x', yref: 'paper',
-      x0: tick, x1: tick, y0: 0, y1: 1, line: {color: '#d8dfe3', width: 1}, layer: 'below'});
-    shapes.push(nowLine(now));
+
+    for (const [i, panel] of panelList.entries()) {
+      const suffix = i ? i + 1 : '';
+      const xref = `x${suffix}`, yref = `y${suffix}`;
+      const xdomain = wide ? (i % 2 ? [0.56, 1] : [0, 0.44]) : [0, 1];
+      const top = 1 - Math.floor(i / columns) / rowCount;
+      const bottom = top - (1 - gridGaps) / rowCount;
+      const yDomain = `${yref} domain`;
+      const panelTitle = compact ? panel.title.replace(' and precipitation probability (%)', '')
+        .replace(' and low cloud cover (%)', '') : panel.title;
+
+      layout[`xaxis${suffix}`] = {...xaxis, title: undefined, anchor: yref, domain: xdomain,
+        tickfont: {size: 10}, gridcolor: '#e0e5e8', matches: i ? 'x' : undefined};
+      const maximum = Math.max(0, ...panel.lines.flatMap(([key]) => rows.map(read(key))));
+      const range = panel.range ?? (i === 0 ? undefined : [0, Math.max(i === 5 ? 0.1 : 1, maximum) *
+        (i === 1 ? 1.35 : i === 5 ? 1.08 : 1.22)]);
+      layout[`yaxis${suffix}`] = {anchor: xref, domain: [bottom, top], fixedrange: true,
+        nticks: 4, range, zeroline: false, automargin: true, ticksuffix: i === 3 ? '%' : undefined};
+      annotations.push({x: 0, xref: `${xref} domain`, xanchor: 'left', y: 1.025, yref: yDomain,
+        yanchor: 'bottom', showarrow: false, text: panelTitle, font: {size: 12, color: '#23343b'}});
+
+      for (const band of sourceBands) {
+        shapes.push({type: 'rect', xref, yref: yDomain, x0: iso(band.start), x1: iso(band.end), y0: 0, y1: 1,
+          fillcolor: sourceColors[band.source], opacity: 0.45, line: {width: 0}, layer: 'below'});
+        if (band.forecastStarts) shapes.push({type: 'line', xref, yref: yDomain, x0: iso(band.start),
+          x1: iso(band.start), y0: 0, y1: 1, line: {color: '#89692c', dash: 'dash', width: 1}});
+      }
+      if (panel.baseline) shapes.push({type: 'line', xref: `${xref} domain`, yref, x0: 0, x1: 1,
+        y0: 0, y1: 0, line: {color: '#707781', dash: 'dash', width: 1}});
+      shapes.push(nowLine(now, xref, yDomain));
+
+      for (const [key, name, unit, gust] of panel.lines) {
+        const isRain = key === 'rain';
+        const accessor = read(key);
+        // Draw each rain value across the hour it describes. A missing hour breaks the area.
+        const samples = isRain
+          ? rows.slice(1).flatMap(row => [[row.time - hour, row], [row.time, row]])
+          : rows.map(row => [row.time, row]);
+        traces.push({type: 'scatter', mode: 'lines', xaxis: xref, yaxis: yref,
+          x: samples.map(([time]) => iso(time)), y: samples.map(([, row]) => accessor(row)),
+          connectgaps: false, line: {color: gust ? '#9a9da0' : 'steelblue', dash: gust ? 'dash' : 'solid',
+            width: isRain ? 1.2 : 2},
+          fill: isRain ? 'tozeroy' : undefined, fillcolor: isRain ? 'rgba(70, 130, 180, 0.30)' : undefined,
+          customdata: samples.map(([, row]) => [iso(row.time).slice(0, 16).replace('T', ' '),
+            meta.sources[row.source], row.retrieved]),
+          hovertemplate: `%{customdata[0]} UTC<br>${name}: %{y} ${unit}<br>%{customdata[1]}<br>Retrieved %{customdata[2]}<extra></extra>`});
+      }
+
+      if (i === 1) {
+        const wind = read('wind_direction_10m');
+        const blockSize = Math.ceil((rows.length - 1) / (compact ? 12 : 20));
+        for (let j = 0; j < rows.length - 1; j += blockSize) {
+          const block = rows.slice(j, Math.min(j + blockSize, rows.length - 1));
+          const angles = block.map(wind).filter(value => value !== null);
+          const direction = angles.length >= block.length * 0.75 ? circularMean(angles) : null;
+          if (direction !== null) label(block[Math.floor(block.length / 2)].time, xref, yDomain, '↑',
+            {textangle: direction - 180, font: {size: 15, color: '#202830'}});
+        }
+      }
+      if (i === 2 || i === 4) {
+        for (const date of days) {
+          const noon = localHour(date, 12);
+          if (!tickSet.has(iso(noon))) continue;
+          const values = (i === 2 ? probability : lowCloud).get(date);
+          if (!values) continue;
+          const percent = i === 2 ? Math.max(...values)
+            : Math.round(values.reduce((a, b) => a + b, 0) / values.length);
+          label(noon, xref, yDomain, `${percent}%`);
+        }
+      }
+    }
     return {traces, layout, sourceColors, available: rows.some(row => row.values?.some(value => value !== null))};
   }
 

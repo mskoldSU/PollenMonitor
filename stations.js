@@ -16,6 +16,7 @@ function initStationViewer() {
   const controls = byId('stationControls');
   const files = new Map();
   const compact = matchMedia('(max-width: 600px)');
+  const weatherGrid = matchMedia('(min-width: 1060px)');
   const options = {responsive: true, displayModeBar: false};
   let renderId = 0;
   let mode = 'pollen';
@@ -132,7 +133,7 @@ function initStationViewer() {
         const years = selectedYears(days, selectedMode).filter(key => weather.years[key]?.includes(id));
         const values = await Promise.all(years.map(key => fileFor(id, key, selectedMode)));
         if (!current()) return;
-        plot = StationCharts.weatherPlot(days, values, weather, now, compact.matches);
+        plot = StationCharts.weatherPlot(days, values, weather, now, compact.matches, weatherGrid.matches);
         setLegend(byId('stationWeatherLegend'), weather.sources.map((label, index) =>
           ({label, color: plot.sourceColors[index]})));
         message.textContent = `${meta.stations[id].name} · ` +
@@ -141,6 +142,7 @@ function initStationViewer() {
       if (typeof Plotly === 'undefined') throw Error('Plotting library unavailable');
       target.hidden = false;
       await Plotly.react(target, plot.traces, plot.layout, options);
+      if (current()) await Plotly.Plots.resize(target);
     } catch (error) {
       if (!current()) return;
       target.hidden = true;
@@ -192,9 +194,11 @@ function initStationViewer() {
     });
   }
   byId('stationReset').addEventListener('click', () => draw({resetDate: true}));
-  compact.addEventListener('change', () => {
+  const redrawStation = () => {
     if (!panels[1].hidden) draw();
-  });
+  };
+  compact.addEventListener('change', redrawStation);
+  weatherGrid.addEventListener('change', redrawStation);
   for (const select of [station, taxon, year, start, end])
     select.addEventListener('change', () => draw({resetDate: select === year}));
 
