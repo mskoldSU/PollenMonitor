@@ -13,11 +13,20 @@ function initStationViewer() {
   const chart = byId('stationChart');
   const weatherChart = byId('stationWeatherChart');
   const weatherStatus = byId('stationWeatherStatus');
+  const onsetChart = byId('stationOnsetChart');
+  const onsetStatus = byId('stationOnsetStatus');
+  const modelStatus = byId('stationPollenModelStatus');
   const controls = byId('stationControls');
   const files = new Map();
   const compact = matchMedia('(max-width: 600px)');
   const weatherGrid = matchMedia('(min-width: 1060px)');
   const options = {responsive: true, displayModeBar: false};
+  const views = {
+    pollen: {button: 'stationPollenTab', panel: 'stationPollenView', target: chart, message: status, label: 'pollen observations'},
+    weather: {button: 'stationWeatherTab', panel: 'stationWeatherView', target: weatherChart, message: weatherStatus, label: 'station weather'},
+    onset: {button: 'stationOnsetTab', panel: 'stationOnsetView', target: onsetChart, message: onsetStatus, label: 'onset probabilities'},
+  };
+  const pollenToggles = {silam: 'stationSilam', cams: 'stationCams', overlap: 'stationOverlap', daily: 'stationPollenDaily'};
   let renderId = 0;
   let mode = 'pollen';
 
@@ -75,21 +84,29 @@ function initStationViewer() {
   }
 
   function selectedYears(days, kind) {
-    return [...new Set(days.map(date => date.slice(0, 4)).concat(kind === 'weather' ? [
+    return [...new Set(days.map(date => date.slice(0, 4)).concat(['weather','pollen-models'].includes(kind) ? [
       new Date(StationCharts.localHour(days[0])).getUTCFullYear().toString(),
       new Date(StationCharts.localHour(StationCharts.dayOffset(days.at(-1), 1))).getUTCFullYear().toString(),
     ] : []))];
+  }
+
+  async function pollenForecastFiles(id, days, settings) {
+    if (!settings.silam && !settings.cams) return {files: [], partial: false};
+    const meta = await getJSON('./stations/pollen-models-metadata.json');
+    const result = await Promise.allSettled(selectedYears(days,'pollen-models').filter(key => meta.years[key]?.includes(id))
+      .map(key => fileFor(id,key,'pollen-models')));
+    return {files: result.filter(row => row.status === 'fulfilled').map(row => row.value),
+      partial: result.some(row => row.status === 'rejected')};
   }
 
   async function draw({stationId, resetDate = false} = {}) {
     const generation = ++renderId;
     const selectedMode = mode;
     const isPollen = selectedMode === 'pollen';
-    const target = isPollen ? chart : weatherChart;
-    const message = isPollen ? status : weatherStatus;
+    const {target, message, label} = views[selectedMode];
     const current = () => generation === renderId && !panels[1].hidden;
     target.hidden = true;
-    message.textContent = isPollen ? 'Loading observed pollen…' : 'Loading station weather…';
+    message.textContent = `Loading ${label}…`;
     try {
       const now = Date.now();
       const meta = await metadata();
@@ -100,8 +117,22 @@ function initStationViewer() {
         return;
       }
       if (stationId && Object.hasOwn(meta.stations, stationId)) station.value = stationId;
+      const id = station.value;
       if (resetDate || !start.value || !end.value) {
-        const [first, last] = StationCharts.rangeFor(year.value, now);
+        let lastHour;
+        if (year.value === StationCharts.localDay(now).slice(0,4)) {
+          const weather = await getJSON('./stations/weather-metadata.json').catch(() => null);
+          if (!current()) return;
+          lastHour = Object.values(weather?.forecastThrough?.[id] ?? {})
+            .sort((a,b) => Date.parse(a)-Date.parse(b)).at(-1);
+          if (!lastHour) {
+            const onset = await getJSON('./stations/onset-metadata.json').catch(() => null);
+            if (!current()) return;
+            const day = onset?.through?.[id];
+            if (day) lastHour = new Date(StationCharts.localHour(day,12)).toISOString();
+          }
+        }
+        const [first, last] = StationCharts.rangeFor(year.value, now, lastHour);
         start.value = first;
         end.value = last;
       }
@@ -110,14 +141,18 @@ function initStationViewer() {
         return;
       }
       const days = StationCharts.daysBetween(start.value, end.value);
-      const id = station.value;
       const selectedTaxon = taxon.value;
       let plot;
       if (isPollen) {
         const years = selectedYears(days, selectedMode)
           .filter(key => meta.years[key]?.stationsWithData.includes(id));
-        const values = await Promise.all(years.map(key => fileFor(id, key, selectedMode)));
+        const settings = Object.fromEntries(Object.entries(pollenToggles).map(([key,control]) => [key,byId(control).checked]));
+        const [observed, models] = await Promise.all([
+          Promise.allSettled(years.map(key => fileFor(id,key,'pollen'))),
+          pollenForecastFiles(id,days,settings).catch(() => null),
+        ]);
         if (!current()) return;
+        const values = observed.filter(row => row.status === 'fulfilled').map(row => row.value);
         const measurements = StationCharts.pollenSeries(days, values, selectedTaxon, StationCharts.localDay(now));
         const bounds = meta.taxa[selectedTaxon].upperBounds;
         const measured = measurements.filter(value => value !== null).length;
@@ -125,9 +160,15 @@ function initStationViewer() {
           value !== null && StationCharts.level(value, bounds).label === 'Above published range'));
         setLegend(byId('stationLevels'), legend);
         message.textContent = `${meta.stations[id].name} · ${meta.taxa[selectedTaxon].name} · ` +
-          (measured ? `${measured} of ${days.length} days measured.` : 'No observations in this date range.');
+          (measured ? `${measured} of ${days.length} days measured.` : 'No observations in this date range.') +
+          (observed.some(row => row.status === 'rejected') ? ' Some observation files are unavailable.' : '');
         plot = StationCharts.pollenPlot(days, measurements, bounds, meta.pollenLevels, now, compact.matches);
-      } else {
+        const visible = models && StationForecastCharts.addPollen(plot,days,models.files,selectedTaxon,now,settings);
+        modelStatus.textContent = models === null ? 'Station pollen model files are unavailable.'
+          : (visible ? 'Dotted lines show archived hourly model values. Solid lines show forecasts. Daily model means require every local hour.'
+          : settings.cams || settings.silam ? 'No model values for these dates and this pollen type.' : '') +
+            (models.partial ? ' Some model files are unavailable.' : '');
+      } else if (selectedMode === 'weather') {
         const weather = await getJSON('./stations/weather-metadata.json');
         if (!current()) return;
         const years = selectedYears(days, selectedMode).filter(key => weather.years[key]?.includes(id));
@@ -138,6 +179,18 @@ function initStationViewer() {
           ({label, color: plot.sourceColors[index]})));
         message.textContent = `${meta.stations[id].name} · ` +
           (plot.available ? 'Hourly model data. Hover timestamps are UTC.' : 'No weather data in this date range.');
+      } else {
+        const archive = await getJSON('./stations/onset-metadata.json');
+        if (!current()) return;
+        const years = selectedYears(days,'onset').filter(key => archive.years[key]?.includes(id));
+        const available = await Promise.allSettled(years.map(key => fileFor(id,key,'onset')));
+        if (!current()) return;
+        const values = available.filter(row => row.status === 'fulfilled').map(row => row.value);
+        plot = StationForecastCharts.onsetPlot(days,values,now,compact.matches);
+        message.textContent = `${meta.stations[id].name} · ` + (plot.available
+          ? 'Dashed lines use forecast weather. Solid lines show historical model estimates.'
+          : 'No onset predictions in this date range.') +
+          (available.some(row => row.status === 'rejected') ? ' Some onset files are unavailable.' : '');
       }
       if (typeof Plotly === 'undefined') throw Error('Plotting library unavailable');
       target.hidden = false;
@@ -146,18 +199,18 @@ function initStationViewer() {
     } catch (error) {
       if (!current()) return;
       target.hidden = true;
-      message.textContent = isPollen ? 'Station observations are unavailable.' : 'Station weather is unavailable.';
+      message.textContent = `Could not load ${label}.`;
       console.warn('Station viewer:', error);
     }
   }
 
   function selectView(next) {
     mode = next;
-    byId('stationPollenView').hidden = mode !== 'pollen';
-    byId('stationWeatherView').hidden = mode !== 'weather';
+    for (const [kind, view] of Object.entries(views)) {
+      byId(view.panel).hidden = mode !== kind;
+      byId(view.button).setAttribute('aria-pressed',String(mode === kind));
+    }
     byId('stationTaxonControl').hidden = mode !== 'pollen';
-    byId('stationPollenTab').setAttribute('aria-pressed', String(mode === 'pollen'));
-    byId('stationWeatherTab').setAttribute('aria-pressed', String(mode === 'weather'));
   }
 
   function activate(index, stationId) {
@@ -187,12 +240,13 @@ function initStationViewer() {
       tabs[next].focus();
     });
   });
-  for (const [tabId, kind] of [['stationPollenTab', 'pollen'], ['stationWeatherTab', 'weather']]) {
-    byId(tabId).addEventListener('click', () => {
+  for (const [kind, view] of Object.entries(views)) {
+    byId(view.button).addEventListener('click', () => {
       selectView(kind);
       draw();
     });
   }
+  for (const control of Object.values(pollenToggles)) byId(control).addEventListener('change', () => draw());
   byId('stationReset').addEventListener('click', () => draw({resetDate: true}));
   const redrawStation = () => {
     if (!panels[1].hidden) draw();

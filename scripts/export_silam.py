@@ -17,7 +17,8 @@ BLOCK = 12
 EXPECTED = {"regional": (750,800,26.7,15), "europe": (549,459,30,0)}
 PREFIXES = ("cnc_", "heatsum_", "poll_left_")
 
-def export(region, work, dest, weather_dest=None, forecast_weather_dest=None):
+def export(region, work, dest, weather_dest=None, forecast_weather_dest=None,
+           station_metadata=None, station_output=None):
     work.mkdir(parents=True, exist_ok=True)
     dest.mkdir(parents=True, exist_ok=True)
     url = latest(region)
@@ -47,6 +48,14 @@ def export(region, work, dest, weather_dest=None, forecast_weather_dest=None):
             dates=nc.num2date(tv[:],tv.units,getattr(tv,"calendar","standard"))
             assert len(dates)>0 and all((b-a).total_seconds()==3600 for a,b in zip(dates[:-1],dates[1:]))
             timestamps=[d.isoformat()+"Z" for d in dates]
+            if station_metadata and station_metadata.is_file() and station_output:
+                try:
+                    from station_pollen_models import json_gzip, sample_silam, station_coordinates
+                    stations = station_coordinates(json.loads(station_metadata.read_text()))
+                    vintage = sample_silam(ds, region, url, stations, timestamps, projection, x, y)
+                    json_gzip(station_output / f"{region}.json.gz", vintage)
+                except Exception as error:
+                    print(f"::warning::Station {region} pollen extraction failed: {error}", flush=True)
             if forecast_weather_dest is not None:
                 for offset in range(len(dates)//24):
                     weather_file = daily_weather(ds, region, url, forecast_weather_dest/region, td, yd, xd, dates, projection, day_offset=offset)
@@ -117,5 +126,8 @@ if __name__=="__main__":
     p.add_argument("--dest",type=Path,required=True)
     p.add_argument("--weather-dest",type=Path)
     p.add_argument('--forecast-weather-dest',type=Path)
+    p.add_argument('--station-metadata',type=Path)
+    p.add_argument('--station-output',type=Path)
     args=p.parse_args()
-    export(args.region,args.work,args.dest,args.weather_dest,args.forecast_weather_dest)
+    export(args.region,args.work,args.dest,args.weather_dest,args.forecast_weather_dest,
+           args.station_metadata,args.station_output)

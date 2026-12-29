@@ -69,7 +69,7 @@ class StationWeatherTest(unittest.TestCase):
         latest = NOW + timedelta(minutes=20)
         weather.refresh(data, META, lambda *args: fixture(*args, change=4, drop="wind_speed_10m"), latest)
         self.assertEqual(streams["forecast"][key][1], 3)
-        self.assertEqual(len(data["2027"]["stockholm"]["forecast"]), 7 * 24)
+        self.assertEqual(len(data["2027"]["stockholm"]["forecast"]), 13 * 24)
         self.assertEqual(len(streams["era5"]), 357 * 24)
         self.assertIsNone(streams["era5"]["0"][1 + weather.PROBABILITY])
         self.assertEqual(weather.missing_archive_start(

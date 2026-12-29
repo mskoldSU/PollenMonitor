@@ -1,6 +1,6 @@
 # Station pollen and Open-Meteo weather
 
-Choose a station, year, and inclusive date range in **Stations**. The **Observed pollen** and **Weather** buttons share the same range. Changing the station or pollen type retains the dates. **Reset dates** restores today minus five through today plus seven days for the current Swedish calendar year. For a past year it restores April 1–14 as a spring starting point. Both views can span New Year, and the browser loads adjacent annual files only when needed. The map and its SILAM weather remain separate.
+Choose a station, year, and inclusive date range in **Stations**. The **Observed pollen** and **Weather** buttons share the same range. Changing the station or pollen type retains the dates. **Reset dates** restores today minus five through the selected station’s last available forecast date for the current Swedish calendar year. For a past year it restores April 1–14 as a spring starting point. Both views can span New Year, and the browser loads adjacent annual files only when needed. The map and its SILAM weather remain separate.
 
 ## Pollen classes and dates
 
@@ -14,7 +14,7 @@ Pollen observations are labeled by their original Europe/Stockholm dates. The ch
 
 ## Open-Meteo data and provenance
 
-The workflow uses the station coordinates from Pollenrapporten, requests UTC and metres per second, and stores the raw weather codes for later use. Returned coordinates may be model grid coordinates. The [Forecast API](https://open-meteo.com/en/docs) provides all 11 requested fields. The [Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api) provides the ten fields below apart from precipitation probability in the tested ERA5 responses.
+The workflow uses the station coordinates from Pollenrapporten, requests UTC and metres per second, and stores the raw weather codes for later use. Returned coordinates may be model grid coordinates. The [Forecast API](https://open-meteo.com/en/docs) provides all 12 requested fields. The [Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api) provides the fields below apart from precipitation probability in the tested ERA5 responses.
 
 | Field | Unit | Interpretation |
 | --- | --- | --- |
@@ -23,6 +23,7 @@ The workflow uses the station coordinates from Pollenrapporten, requests UTC and
 | `precipitation_probability` | % | Probability of total precipitation over the preceding hour; absent from ERA5 |
 | `vapour_pressure_deficit` | kPa | Instantaneous |
 | `wind_speed_10m` | m/s | Instantaneous |
+| `precipitation` | mm | Total precipitation, including snow water equivalent and showers. Stored separately for onset model inputs. |
 | `rain` | mm, shown as mm/h | Rain accumulated in the preceding hour; excludes showers and snow |
 | `cloud_cover_low` | % | Instantaneous |
 | `wind_direction_10m` | degrees | Direction wind comes from |
@@ -32,7 +33,7 @@ The workflow uses the station coordinates from Pollenrapporten, requests UTC and
 
 The importer batches up to four locations at a time, verifies response coordinates, hourly alignment and units, and uses bounded retries and pacing. The [public API limits](https://open-meteo.com/en/pricing) are 600 weighted calls per minute, 5,000 per hour, 10,000 per day and 300,000 per month. Long ranges and many variables can count as multiple calls. The public endpoint is for noncommercial use and needs no key. The data are attributed to Open-Meteo and ERA5 (Copernicus Climate Change Service) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
-The 06:00 workflow requests ten past UTC days, the current day and nine forward days from the Forecast API. It backfills the full available calendar year from ERA5 for the current year and previously archived pollen years, and retries holes on later runs. ERA5 is documented as roughly five days behind. The importer asks through six UTC days ago and revisits a recent overlap. Open-Meteo model output bridges that delay. The published series prefers ERA5, then recent past model output, then the retained forecast, by valid hour. When a higher priority partial response would replace a more complete lower priority row, that lower priority row is retained. ERA5's undefined probability is an exception and remains null whenever ERA5 is selected. Conflicting model sources are retained separately in storage; malformed responses cannot erase saved hours.
+The 06:00 workflow requests ten past UTC days, the current day and fifteen forward days from the Forecast API. It backfills the full available calendar year from ERA5 for the current year and previously archived pollen years, and retries holes on later runs. ERA5 is documented as roughly five days behind. The importer asks through six UTC days ago and revisits a recent overlap. Open-Meteo model output bridges that delay. The published series prefers ERA5, then recent past model output, then the retained forecast, by valid hour. When a higher priority partial response would replace a more complete lower priority row, that lower priority row is retained. ERA5's undefined probability is an exception and remains null whenever ERA5 is selected. Conflicting model sources are retained separately in storage; malformed responses cannot erase saved hours.
 
 Each weather record keeps its source, valid hour and retrieval time. The composite Forecast API does not expose a single issuance time for the values used here. The durable archive retains the latest accepted forecast and separately saves the first forecast retrieved for each hour when it falls within 24 hours of retrieval. Recent model data and ERA5 can supersede the chart's displayed forecast without overwriting the first-day record. These are all model values; no weather station measurements are implied.
 
@@ -63,3 +64,5 @@ A December 29, 2026 import covered 23 locations with no missing hourly rows in t
 Weather adds 20.32 MB to Pages and uses 6.75 MB per compressed snapshot for this sample. The local forecast and station preview totals about 202.17 MB including pollen, against the 950 MB final build limit. These sizes increase as more years are retained.
 
 The offline tests verify taxon boundaries, neutral classes, zero and missing values, reference tick spacing, date defaults and crossover, DST, aligned axes, rain hour intervals, units, source selection, API failure and reruns. Chromium verified both station views, date reset and range retention, the two-column and mobile layouts, static files across year end, graceful weather unavailability, and the existing forecast plots and map.
+
+Issue #8 extends the current-season reset to the actual station forecast horizon and adds total precipitation to the hourly archive while retaining rain as a separate field. The initial validation above describes the earlier ten-day implementation. See [Station M7 onset probabilities](station-onset.md) for the migrated archive and [Station pollen model forecasts](station-pollen-models.md) for the comparison overlays.

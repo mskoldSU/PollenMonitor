@@ -9,8 +9,9 @@
 <script src="./birch-viewer.js?v=6"></script>
 <script src="./weather.js?v=5"></script>
 <script src="./history.js?v=2"></script>
-<script src="./station-charts.js?v=2"></script>
-<script src="./stations.js?v=3"></script>
+<script src="./station-charts.js?v=3"></script>
+<script src="./station-forecast-charts.js"></script>
+<script src="./stations.js?v=4"></script>
 <style>
 *{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;color:#23343b;background:#f7f9fa;margin:0}main{max-width:1450px;margin:auto;padding:20px}h1{font-size:24px;margin:0 0 4px}p{margin:5px 0 12px}.muted{color:#53666e;font-size:13px}.layout{display:grid;grid-template-columns:minmax(290px,2fr) minmax(0,3fr);gap:16px;margin-top:18px}.panel{background:white;border:1px solid #dce4e7;border-radius:8px;padding:14px;min-width:0}.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}select,button{font:inherit;padding:5px 10px;border:1px solid #aebdc3;border-radius:5px;background:white;color:inherit}button{cursor:pointer}.city-label{font-size:11px;color:#344a43;text-shadow:0 0 3px white,0 0 3px white;white-space:nowrap;pointer-events:none}#map{height:570px;background:#dcebf1;border-radius:5px}#chart{height:570px;width:100%}#status{min-height:44px;font-size:13px;overflow-wrap:anywhere}.error{color:#9d3424}a{color:#185b82}details{font-size:13px;margin-top:10px}details label{display:block;margin:8px 0}input[type=file]{max-width:100%}footer{margin-top:16px;font-size:12px;color:#53666e}@media(max-width:800px){.layout{grid-template-columns:1fr}#map{height:350px}main{padding:10px}}
 .viewer-tabs{display:flex;gap:6px;margin-bottom:12px;border-bottom:1px solid #dce4e7;padding-bottom:8px}
@@ -19,6 +20,7 @@
 #stationControls label{display:grid;gap:3px}
 #stationControls input{font:inherit;padding:5px 8px;border:1px solid #aebdc3;border-radius:5px;background:white;color:inherit}
 #stationChart{height:400px;width:100%}
+#stationOnsetChart{height:360px;width:100%}
 #stationWeatherChart{height:1200px;width:100%}
 #stationControls [hidden]{display:none}
 .station-view-toggle [aria-pressed=true]{background:#155c8a;border-color:#155c8a;color:white}
@@ -68,6 +70,7 @@
 <div class="toolbar station-view-toggle" role="group" aria-label="Station views">
 <button type="button" id="stationPollenTab" aria-pressed="true" aria-controls="stationPollenView">Observed pollen</button>
 <button type="button" id="stationWeatherTab" aria-pressed="false" aria-controls="stationWeatherView">Weather</button>
+<button type="button" id="stationOnsetTab" aria-pressed="false" aria-controls="stationOnsetView">P(onset)</button>
 </div>
 <fieldset id="stationControls" class="toolbar" aria-label="Station filters" disabled>
 <label>Station <select id="stationSelect"></select></label>
@@ -79,13 +82,23 @@
 </fieldset>
 <div id="stationPollenView">
 <p id="stationStatus" class="muted" role="status">Loading observed pollen…</p>
+<div class="toolbar muted" role="group" aria-label="Pollen model display">
+<label><input id="stationSilam" type="checkbox" checked> SILAM</label>
+<label><input id="stationCams" type="checkbox" checked> CAMS</label>
+<label><input id="stationOverlap" type="checkbox"> Show SILAM overlap</label>
+<label><input id="stationPollenDaily" type="checkbox"> Model daily means</label>
+</div>
+<p id="stationPollenModelStatus" class="muted" role="status"></p>
 <div id="stationLevels" class="station-legend muted" aria-label="Concentration levels"></div>
 <p class="muted">Square-root scale. Open circles mark measured zero. Shading after the last reading means no observations. The grey line marks now.</p>
 <div id="stationChart" aria-label="Daily observed pollen concentrations" hidden></div>
 <footer>Palynological Laboratory, Swedish Museum of Natural History ·
 <a href="https://api.pollenrapporten.se/docs">Pollenrapporten API</a> ·
 <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a> ·
-Daily measurements repackaged by station and year. Gaps indicate missing observations.</footer>
+Daily measurements repackaged by station and year. Gaps indicate missing observations.
+Pollen models: <a href="https://silam.fmi.fi/">FMI SILAM</a> and
+<a href="https://ads.atmosphere.copernicus.eu/datasets/cams-europe-air-quality-forecasts">Copernicus CAMS ensemble</a>
+via <a href="https://open-meteo.com/en/docs/air-quality-api">Open-Meteo</a>.</footer>
 </div>
 <div id="stationWeatherView" hidden>
 <p id="stationWeatherStatus" class="muted" role="status">Loading station weather…</p>
@@ -94,6 +107,12 @@ Daily measurements repackaged by station and year. Gaps indicate missing observa
 <div id="stationWeatherChart" aria-label="Hourly weather panels" hidden></div>
 <footer>Weather model data from <a href="https://open-meteo.com/">Open-Meteo</a> and ERA5 (Copernicus Climate Change Service) ·
 <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> · Repackaged with source selection and daily summaries.</footer>
+</div>
+<div id="stationOnsetView" hidden>
+<p id="stationOnsetStatus" class="muted" role="status">Loading onset probabilities…</p>
+<div id="stationOnsetChart" aria-label="Birch and hazel onset probabilities" hidden></div>
+<footer>Station M7 models use daily ERA5-Seamless and Open-Meteo forecasts. Grey bands indicate dates when neither prediction is available.
+Birch validation is limited to Sweden. Hazel is experimental with a provisional risk window.</footer>
 </div>
 </section>
 </main><script>

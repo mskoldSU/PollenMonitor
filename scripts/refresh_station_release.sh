@@ -21,6 +21,26 @@ if [[ ${2:-} == weather ]]; then
   keep_previous=2
   refresh_args=(--stations "$3")
   deadline=(timeout 540)
+elif [[ ${2:-} == onset ]]; then
+  tag=station-onset-revisions-v1
+  program=scripts/station_onset.py
+  prefix=onset
+  marker=onset-metadata.json
+  title='Station M7 onset predictions and ERA5-Seamless input'
+  notes='Complete revised station onset time series and verified training-compatible Open-Meteo weather. Issued forecasts are archived separately by month. See docs/station-onset.md.'
+  keep_previous=2
+  refresh_args=(--stations "$3" --weather "$4" --models "$5" --work "$6" --write-releases)
+  deadline=(timeout 720)
+elif [[ ${2:-} == pollen-model ]]; then
+  tag=station-pollen-model-index-v1
+  program=scripts/station_pollen_models.py
+  prefix=index
+  marker=pollen-models-metadata.json
+  title='Station SILAM and CAMS display index'
+  notes='Indexed first-day and latest station pollen forecasts. The original, immutable vintages are stored in monthly station-pollen-model releases.'
+  keep_previous=2
+  refresh_args=(--stations "$3" --inputs "$4" --write-releases)
+  deadline=(timeout 540)
 elif [[ -n ${STATION_YEAR:-} ]]; then
   refresh_args=(--year "$STATION_YEAR")
 fi
@@ -47,11 +67,17 @@ publish() {
 }
 
 archive="$work/archive.json.gz"
+stage_weather() {
+  if [[ ${2:-} == weather && -n ${WEATHER_ARCHIVE_PATH:-} ]]; then
+    cp "$1" "$WEATHER_ARCHIVE_PATH"
+  fi
+}
 for asset in "${assets[@]}"; do
   rm -rf "$work/previous"
   if gh release download "$tag" --pattern "$asset" --output "$archive" --clobber &&
      python "$program" --archive "$archive" --site "$work/previous" --publish-only &&
      [[ -s "$work/previous/$marker" ]]; then
+    stage_weather "$archive" "${2:-}"
     if [[ "$asset" != "${assets[0]}" ]]; then
       echo "::warning::Newest durable station snapshot could not be restored; serving $asset"
       publish "$work/previous"
@@ -73,6 +99,7 @@ if "${deadline[@]}" python -u "$program" --archive "$archive" --site "$work/upda
      gh release create "$tag" --target "$GITHUB_SHA" --latest=false \
        --title "$title" --notes "$notes"; then
     if gh release upload "$tag" "$work/$name"; then
+      stage_weather "$work/$name" "${2:-}"
       publish "$work/updated"
       for asset in "${assets[@]:keep_previous}"; do
         gh release delete-asset "$tag" "$asset" --yes ||
