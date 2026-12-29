@@ -9,7 +9,8 @@
 <script src="./birch-viewer.js?v=6"></script>
 <script src="./weather.js?v=5"></script>
 <script src="./history.js?v=2"></script>
-<script src="./stations.js"></script>
+<script src="./station-charts.js"></script>
+<script src="./stations.js?v=2"></script>
 <style>
 *{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;color:#23343b;background:#f7f9fa;margin:0}main{max-width:1450px;margin:auto;padding:20px}h1{font-size:24px;margin:0 0 4px}p{margin:5px 0 12px}.muted{color:#53666e;font-size:13px}.layout{display:grid;grid-template-columns:minmax(290px,2fr) minmax(0,3fr);gap:16px;margin-top:18px}.panel{background:white;border:1px solid #dce4e7;border-radius:8px;padding:14px;min-width:0}.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}select,button{font:inherit;padding:5px 10px;border:1px solid #aebdc3;border-radius:5px;background:white;color:inherit}button{cursor:pointer}.city-label{font-size:11px;color:#344a43;text-shadow:0 0 3px white,0 0 3px white;white-space:nowrap;pointer-events:none}#map{height:570px;background:#dcebf1;border-radius:5px}#chart{height:570px;width:100%}#status{min-height:44px;font-size:13px;overflow-wrap:anywhere}.error{color:#9d3424}a{color:#185b82}details{font-size:13px;margin-top:10px}details label{display:block;margin:8px 0}input[type=file]{max-width:100%}footer{margin-top:16px;font-size:12px;color:#53666e}@media(max-width:800px){.layout{grid-template-columns:1fr}#map{height:350px}main{padding:10px}}
 .viewer-tabs{display:flex;gap:6px;margin-bottom:12px;border-bottom:1px solid #dce4e7;padding-bottom:8px}
@@ -18,6 +19,12 @@
 #stationControls label{display:grid;gap:3px}
 #stationControls input{font:inherit;padding:5px 8px;border:1px solid #aebdc3;border-radius:5px;background:white;color:inherit}
 #stationChart{height:400px;width:100%}
+#stationWeatherChart{height:960px;width:100%}
+#stationControls [hidden]{display:none}
+.station-view-toggle [aria-pressed=true]{background:#155c8a;border-color:#155c8a;color:white}
+.station-legend{display:flex;flex-wrap:wrap;gap:6px 16px}
+.station-swatch{display:inline-block;width:12px;height:12px;border:1px solid #65717a;margin-right:5px;vertical-align:middle;border-radius:2px}
+@media(max-width:600px){#stationChart{height:335px}#stationWeatherChart{height:930px}}
 .pollen-station-marker{border-radius:50%;border:2px solid white;background:#813f80;box-shadow:0 0 0 1px #633361}
 </style>
 </head>
@@ -57,19 +64,36 @@
 <footer>Source: <a href="https://thredds.silam.fmi.fi/thredds/catalog/catalog.html" target="_blank" rel="noopener">FMI SILAM THREDDS</a> · <span id="modelName">Regional v6.1</span> · Daily forecast run or live Best Time Series · Model output, not observations · UTC · Concentration at 12.5 m.</footer>
 </div>
 <section id="stationsView" class="panel" role="tabpanel" aria-labelledby="stationsTab" hidden>
-<h2>Observed pollen</h2>
-<fieldset id="stationControls" class="toolbar" aria-label="Observation filters" disabled>
+<div class="toolbar station-view-toggle" role="group" aria-label="Station views">
+<button type="button" id="stationPollenTab" aria-pressed="true" aria-controls="stationPollenView">Observed pollen</button>
+<button type="button" id="stationWeatherTab" aria-pressed="false" aria-controls="stationWeatherView">Weather</button>
+</div>
+<fieldset id="stationControls" class="toolbar" aria-label="Station filters" disabled>
 <label>Station <select id="stationSelect"></select></label>
-<label>Pollen or spore type <select id="stationTaxon"></select></label>
+<label id="stationTaxonControl">Pollen or spore type <select id="stationTaxon"></select></label>
 <label>Year <select id="stationYear"></select></label>
 <label>Start date <input id="stationStart" type="date"></label>
+<label>End date <input id="stationEnd" type="date"></label>
+<button type="button" id="stationReset">Reset dates</button>
 </fieldset>
+<div id="stationPollenView">
 <p id="stationStatus" class="muted" role="status">Loading observed pollen…</p>
+<div id="stationLevels" class="station-legend muted" aria-label="Concentration levels"></div>
+<p class="muted">Square-root scale. Open circles mark measured zero. The dotted line marks now.</p>
 <div id="stationChart" aria-label="Daily observed pollen concentrations" hidden></div>
 <footer>Palynological Laboratory, Swedish Museum of Natural History ·
 <a href="https://api.pollenrapporten.se/docs">Pollenrapporten API</a> ·
 <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a> ·
 Daily measurements repackaged by station and year. Gaps indicate missing observations.</footer>
+</div>
+<div id="stationWeatherView" hidden>
+<p id="stationWeatherStatus" class="muted" role="status">Loading station weather…</p>
+<div id="stationWeatherLegend" class="station-legend muted" aria-label="Weather sources"></div>
+<p class="muted">Wind arrows point downwind; dashed wind line shows gusts. Percentages above the rain and radiation panels show daily maximum precipitation probability and mean low cloud cover. The dotted line marks now; the dashed vertical line marks the forecast boundary.</p>
+<div id="stationWeatherChart" aria-label="Hourly weather panels" hidden></div>
+<footer>Weather model data from <a href="https://open-meteo.com/">Open-Meteo</a> and ERA5 (Copernicus Climate Change Service) ·
+<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> · Repackaged with source selection and daily summaries.</footer>
+</div>
 </section>
 </main><script>
 'use strict';

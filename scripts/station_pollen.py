@@ -95,7 +95,11 @@ def catalogs(fetch):
         key = api_id(row["id"])
         if key in taxa:
             raise SourceError(f"Duplicate taxon {key}")
-        taxa[key] = {"name": row["name"], "hasPollenCounts": row["hasPollenCounts"]}
+        taxa[key] = {
+            "name": row["name"], "hasPollenCounts": row["hasPollenCounts"],
+            "upperBounds": [row.get(f"threshold{level}") for level in
+                            ("Low", "Medium", "High", "VeryHigh")],
+        }
     if not stations or not taxa:
         raise SourceError("Station or taxon catalog was empty")
     return stations, taxa, regions
@@ -158,8 +162,9 @@ def refresh(archive, fetch, now, historical=None):
     today = now.astimezone(STOCKHOLM).date()
     stations, taxa, regions = catalogs(fetch)
     stamp = now.astimezone(STOCKHOLM).isoformat(timespec="seconds")
+    levels = {str(row["level"]): row["name"] for row in pages(fetch, "pollen-level-definitions")}
     # Keep retired catalog entries so previously measured series remain accessible.
-    result = {**archive, "catalogRetrievedAt": stamp,
+    result = {**archive, "catalogRetrievedAt": stamp, "pollenLevels": levels,
               "stations": {**archive["stations"], **stations},
               "taxa": {**archive["taxa"], **taxa}, "years": archive["years"].copy()}
     for start, end in windows(archive, today, historical):
