@@ -58,7 +58,8 @@ const StationForecastCharts = (() => {
     let visible = 0;
     for (const [source, points] of Object.entries(series)) {
       if ((source === 'cams' && !options.cams) || (source !== 'cams' && !options.silam)) continue;
-      const rows = [...points].filter(([time]) => time >= start && time <= end).sort(([a],[b]) => a-b);
+      const rows = [...points].filter(([time,row]) => time >= start && time <= end && Number.isFinite(row.value))
+        .sort(([a],[b]) => a-b);
       if (!rows.length) continue;
       visible += rows.length;
       const classes = new Map();
@@ -120,9 +121,9 @@ const StationForecastCharts = (() => {
       const taxon = selectedTaxon;
       const label = onsetLabels[taxon];
       const rows = Object.assign({}, ...files.map(file => file.series[taxon] ?? {}));
-      const values = dates.map(date => rows[date]?.[1] ?? null);
-      available += values.filter(value => value !== null).length;
-      for (let i=0; i<dates.length; i++) if (values[i] !== null) observed.add(dates[i]);
+      const values = dates.map(date => Number.isFinite(rows[date]?.[1]) ? rows[date][1] : null);
+      available += values.filter(Number.isFinite).length;
+      for (let i=0; i<dates.length; i++) if (Number.isFinite(values[i])) observed.add(dates[i]);
       const customdata = dates.map(date => {
         const row = rows[date];
         if (!row || row[1] === null) return null;
@@ -227,7 +228,7 @@ const StationForecastCharts = (() => {
     ]) {
       const tracesByAge = new Map();
       for (const [time,row] of [...points].sort(([a],[b]) => a-b)) {
-        if (time < left || time > right) continue;
+        if (time < left || time > right || !Number.isFinite(row.value)) continue;
         const past = time < now;
         const trace = tracesByAge.get(past) ?? {x:[],y:[],customdata:[],last:null};
         if (trace.last && (time-trace.last.time !== hour || !sameVintage(row,trace.last.row))) {
@@ -236,7 +237,9 @@ const StationForecastCharts = (() => {
         trace.x.push(iso(time));
         trace.y.push(display(row.value));
         const provenance = derived ? `Europe native value: ${display(row.native)}${units}<br>`+
-          `Anchored at ${iso(row.anchor)} · ${vintageText(row.regionalVintage)}` : 'Native SILAM value';
+          `Anchored at ${iso(row.anchor)} · ${vintageText(row.regionalVintage)}`+
+          (row.held ? '<br>Northern Europe value held because European pollen left started at zero' : '')
+          : 'Native SILAM value';
         trace.customdata.push([vintageText(row.vintage),provenance]);
         trace.last = {time,row};
         tracesByAge.set(past,trace);
