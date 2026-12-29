@@ -13,12 +13,11 @@ function initStationViewer() {
   const chart = byId('stationChart');
   const weatherChart = byId('stationWeatherChart');
   const weatherStatus = byId('stationWeatherStatus');
-  const onsetChart = byId('stationOnsetChart');
-  const onsetStatus = byId('stationOnsetStatus');
   const phenology = [
-    {field:'heatSum', target:byId('stationHeatChart'), status:byId('stationHeatStatus'), label:'Heat sum'},
-    {field:'pollenLeft', target:byId('stationLeftChart'), status:byId('stationLeftStatus'), label:'Pollen left'},
+    {field:'heatSum', label:'Heat sum'},
+    {field:'pollenLeft', label:'Pollen left'},
   ];
+  const emptyPollenMessage = 'No pollen or phenology data for this station, taxon and date range.';
   const modelStatus = byId('stationPollenModelStatus');
   const controls = byId('stationControls');
   const files = new Map();
@@ -108,14 +107,6 @@ function initStationViewer() {
     const {target, message, label} = views[selectedMode];
     const current = () => generation === renderId && !panels[1].hidden;
     target.hidden = true;
-    if (isPollen) {
-      onsetChart.hidden = true;
-      onsetStatus.textContent = '';
-      for (const field of phenology) {
-        field.target.hidden = true;
-        field.status.textContent = '';
-      }
-    }
     message.textContent = `Loading ${label}…`;
     try {
       const now = Date.now();
@@ -181,35 +172,47 @@ function initStationViewer() {
           : (visible ? 'Dotted lines show archived hourly model values. Solid lines show forecasts. Daily model means require every local hour.'
           : settings.cams || settings.silam ? 'No model values for these dates and this pollen type.' : '') +
             (models.partial ? ' Some model files are unavailable.' : '');
-        if (!onsetModel) {
-          onsetStatus.textContent = 'P(onset) unavailable for this taxon.';
-        } else if (!onset) {
-          onsetStatus.textContent = 'Could not load onset probabilities.';
-        } else {
+        if (onsetModel && onset) {
           const onsetPlot = StationForecastCharts.onsetPlot(days,onset.files,now,compact.matches,onsetModel);
-          const caveat = onsetModel === 'hazel' ? ' Hazel M7 has a provisional risk window.'
-            : ' Birch M7 validation is limited to Sweden.';
-          onsetStatus.textContent = (onsetPlot.available
-            ? 'Dashed lines use forecast weather. Solid lines show historical estimates. Grey bands indicate missing predictions.'
-            : 'No onset predictions in this date range.') + caveat +
-              (onset.partial ? ' Some onset files are unavailable.' : '');
-          extraPlots.push([onsetChart,onsetPlot]);
+          if (onsetPlot.available) extraPlots.push({key:'onset',plot:onsetPlot});
+          if (onset.partial) modelStatus.textContent += ' Some onset files are unavailable.';
         }
         for (const panel of phenology) {
           const field = StationForecastCharts.phenologyPlot(days,models?.files ?? [],selectedTaxon,
             panel.field,now,compact.matches,settings.overlap);
-          if (!models) panel.status.textContent = 'Could not load SILAM phenology files.';
-          else if (!field.available) panel.status.textContent = `${panel.label} unavailable for this taxon, station or date range.`;
-          else {
-            panel.status.textContent = field.anchored
-              ? 'Dashed European forecast transfers changes from the last Northern Europe hour.'
-              : 'Native SILAM values. Dotted lines show archived forecast hours.';
-            if (field.handovers.length) panel.status.textContent += ' The purple line marks the handover.';
-            if (field.held) panel.status.textContent += ' Where the European stock was zero at handover, the Northern Europe value is held.';
-            if (models.partial) panel.status.textContent += ' Some SILAM files are unavailable.';
-          }
-          extraPlots.push([panel.target,field]);
+          if (field.available) extraPlots.push({key:panel.field,plot:field});
         }
+        const facets = [];
+        const hasMeasurements = measurements.some(Number.isFinite);
+        const hasOnset = extraPlots.some(item => item.key === 'onset');
+        const hasPhenology = extraPlots.some(item => item.key === 'heatSum' || item.key === 'pollenLeft');
+        if (hasMeasurements || visible) facets.push({key:'concentration',plot});
+        const hasConcentration = facets.some(item => item.key === 'concentration');
+        byId('stationLevels').hidden = !hasConcentration;
+        byId('stationPollenChartNotes').hidden = !hasConcentration;
+        facets.push(...extraPlots);
+        if (!facets.length) {
+          message.textContent = emptyPollenMessage +
+            (models?.partial || onset?.partial || (onsetModel && !onset) || observed.some(row => row.status === 'rejected')
+              ? ' Some source files were unavailable.' : '');
+          target.hidden = true;
+          modelStatus.textContent = '';
+          return;
+        }
+        message.textContent = `${meta.stations[id].name} · ${meta.taxa[selectedTaxon].name}`;
+        const figure = combineFacets(facets,days,now,compact.matches);
+        plot = figure;
+        modelStatus.textContent = [
+          visible ? 'Dotted lines are archived; solid lines are forecasts.' : '',
+          hasOnset ? 'P(onset) dashed lines use forecast weather; grey bands mark missing predictions.' : '',
+          hasPhenology
+            ? 'SILAM phenology hover shows source and handover details.' : '',
+          models?.partial ? 'Some source files were unavailable.' : '',
+          onsetModel && !onset ? 'Onset source files could not be loaded.' : '',
+          onset?.partial ? 'Some onset source files were unavailable.' : '',
+          observed.some(row => row.status === 'rejected') ? 'Some observation files were unavailable.' : '',
+        ].filter(Boolean).join(' ');
+        if (models === null) modelStatus.textContent = 'Some pollen model files could not be loaded.';
       } else {
         const weather = await getJSON('./stations/weather-metadata.json');
         if (!current()) return;
@@ -223,10 +226,10 @@ function initStationViewer() {
           (plot.available ? 'Hourly model data. Hover timestamps are UTC.' : 'No weather data in this date range.');
       }
       if (typeof Plotly === 'undefined') throw Error('Plotting library unavailable');
-      await Promise.all([[target,plot],...extraPlots].map(async ([element,figure]) => {
+      await Promise.all([[target,plot]].map(async ([element,figure]) => {
         if (!current()) return;
         element.hidden = false;
-        await Plotly.react(element,figure.traces,figure.layout,options);
+        await Plotly.react(element,figure.traces,{...figure.layout,width:element.clientWidth},options);
         if (current()) await Plotly.Plots.resize(element);
       }));
     } catch (error) {
@@ -235,6 +238,56 @@ function initStationViewer() {
       message.textContent = `Could not load ${label}.`;
       console.warn('Station viewer:', error);
     }
+  }
+
+  function combineFacets(facets,days,now,isCompact) {
+    const weights = facets.map(({key}) => key === 'concentration' ? 1.35 : 1);
+    const sum = weights.reduce((a,b) => a+b,0);
+    const gap = isCompact ? 0.045 : 0.035;
+    const usable = 1-gap*(facets.length-1);
+    const heights = weights.map(weight => usable*weight/sum);
+    let top = 1;
+    const traces = [];
+    const axes = {};
+    const shapes = [];
+    const legendGroups = new Set();
+    const titles = {concentration:'Pollen (grains/m³)',onset:'P(onset)',heatSum:'Heat sum (deg_time)',pollenLeft:'Pollen left (%)'};
+    facets.forEach(({key,plot},i) => {
+      const axisName = i === 0 ? 'yaxis' : `yaxis${i+1}`;
+      const ref = i === 0 ? 'y' : `y${i+1}`;
+      const bottom = top-heights[i];
+      axes[axisName] = {...plot.layout.yaxis, title:{text:titles[key],font:{size:isCompact?10:11}},
+        domain:[bottom,top],anchor:'x',automargin:true,fixedrange:true};
+      for (const trace of plot.traces) {
+        const combined = {...trace,yaxis:ref};
+        if (key === 'heatSum' || key === 'pollenLeft') {
+          combined.showlegend = !legendGroups.has(trace.name);
+          legendGroups.add(trace.name);
+          combined.name = trace.name.replace('SILAM Northern Europe','North').replace('SILAM Europe','Europe');
+        }
+        traces.push(combined);
+      }
+      for (const shape of plot.layout.shapes ?? []) {
+        if (shape.x0 === undefined) continue;
+        const copy = {...shape};
+        if (key === 'concentration' && copy.type === 'rect') {
+          copy.yref = `${ref} domain`; copy.y0 = 0; copy.y1 = 1;
+        } else if (copy.yref === 'paper') {
+          copy.yref = `${ref} domain`; copy.y0 = 0; copy.y1 = 1;
+        } else copy.yref = 'paper';
+        shapes.push(copy);
+      }
+      top = bottom-gap;
+    });
+    const xaxis = StationCharts.axis(days,isCompact);
+    xaxis.fixedrange = false;
+    xaxis.showticklabels = true;
+    xaxis.anchor = facets.length === 1 ? 'y' : `y${facets.length}`;
+    xaxis.title = {text:'Date (Europe/Stockholm)',font:{size:11}};
+    return {traces,layout:{height:Math.max(220,facets.reduce((total,facet) =>
+      total+(facet.key==='concentration'?165:130),0)+60+(facets.length-1)*20),margin:{l:isCompact?68:88,r:18,t:12,b:48},
+      showlegend:true,legend:{orientation:'h',x:0,y:1.04,font:{size:isCompact?9:10}},
+      xaxis, ...axes,shapes,hovermode:'x unified'}};
   }
 
   function selectView(next) {

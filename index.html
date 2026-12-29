@@ -19,15 +19,15 @@
 #stationControls{border:0;padding:0;margin:0 0 12px}
 #stationControls label{display:grid;gap:3px}
 #stationControls input{font:inherit;padding:5px 8px;border:1px solid #aebdc3;border-radius:5px;background:white;color:inherit}
-#stationChart{height:400px;width:100%}
+#stationChart{width:100%}
 #stationOnsetChart,#stationHeatChart,#stationLeftChart{height:320px;width:100%}
 #stationWeatherChart{height:1200px;width:100%}
 #stationControls [hidden]{display:none}
 .station-view-toggle [aria-pressed=true]{background:#155c8a;border-color:#155c8a;color:white}
 .station-legend{display:flex;flex-wrap:wrap;gap:6px 16px}
+.station-legend[hidden]{display:none}
 .station-swatch{display:inline-block;width:12px;height:12px;border:1px solid #65717a;margin-right:5px;vertical-align:middle;border-radius:2px}
 @media(min-width:1060px){#stationWeatherChart{height:705px}}
-@media(max-width:600px){#stationChart{height:335px}}
 .pollen-station-marker{border-radius:50%;border:2px solid white;background:#813f80;box-shadow:0 0 0 1px #633361}
 </style>
 </head>
@@ -89,23 +89,8 @@
 </div>
 <p id="stationPollenModelStatus" class="muted" role="status"></p>
 <div id="stationLevels" class="station-legend muted" aria-label="Concentration levels"></div>
-<p class="muted">Square-root scale. Open circles mark measured zero. Shading after the last reading means no observations. The grey line marks now.</p>
-<div id="stationChart" aria-label="Daily observed pollen concentrations" hidden></div>
-<section aria-labelledby="stationOnsetTitle">
-<h3 id="stationOnsetTitle">Cumulative P(onset)</h3>
-<p id="stationOnsetStatus" class="muted" role="status"></p>
-<div id="stationOnsetChart" aria-label="Onset probability for the selected pollen type" hidden></div>
-</section>
-<section aria-labelledby="stationHeatTitle">
-<h3 id="stationHeatTitle">SILAM heat sum</h3>
-<p id="stationHeatStatus" class="muted" role="status"></p>
-<div id="stationHeatChart" aria-label="Hourly SILAM heat sum" hidden></div>
-</section>
-<section aria-labelledby="stationLeftTitle">
-<h3 id="stationLeftTitle">SILAM pollen left in catkins</h3>
-<p id="stationLeftStatus" class="muted" role="status"></p>
-<div id="stationLeftChart" aria-label="Hourly SILAM pollen left in catkins" hidden></div>
-</section>
+<p id="stationPollenChartNotes" class="muted">Square-root scale. Open circles mark measured zero. Shading after the last reading means no observations. The grey line marks now.</p>
+<div id="stationChart" aria-label="Observed and modelled pollen with available phenology facets" hidden></div>
 <footer>Palynological Laboratory, Swedish Museum of Natural History ·
 <a href="https://api.pollenrapporten.se/docs">Pollenrapporten API</a> ·
 <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a> ·
