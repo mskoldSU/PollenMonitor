@@ -10,6 +10,11 @@ on:
       - 'history.js'
       - 'stations.js'
       - 'station-charts.js'
+      - 'station-forecast-charts.js'
+      - 'scripts/station_onset.py'
+      - 'scripts/predict_station_onset.R'
+      - 'scripts/station_pollen_models.py'
+      - 'scripts/test_station_forecasts.py'
       - 'scripts/station_pollen.py'
       - 'scripts/station_weather.py'
       - 'scripts/test_station_weather.py'
@@ -39,7 +44,7 @@ jobs:
   stations:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 38
     permissions:
       contents: write
     outputs:
@@ -51,6 +56,7 @@ jobs:
           python-version: '3.12'
       - run: python scripts/test_station_pollen.py
       - run: python scripts/test_station_weather.py
+      - run: python scripts/test_station_forecasts.py
       - run: node scripts/test_station_charts.mjs
       - name: Refresh and restore station observations
         id: refresh
@@ -66,10 +72,40 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          WEATHER_ARCHIVE_PATH: ${{ runner.temp }}/station-weather.json.gz
         run: |
           bash scripts/refresh_station_release.sh _station_weather weather _stations/metadata.json
           if [[ -s _station_weather/weather-metadata.json ]]; then
             cp -r _station_weather/. _stations/
+          fi
+      - name: Build and archive station M7 probabilities
+        if: steps.refresh.outputs.ready == 'true'
+        timeout-minutes: 20
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WEATHER_ARCHIVE_PATH: ${{ runner.temp }}/station-weather.json.gz
+        run: |
+          mkdir -p _station_m7
+          if [[ -s "$WEATHER_ARCHIVE_PATH" ]]; then
+            (
+              set -e
+              sudo apt-get update -qq
+              sudo apt-get install -y --no-install-recommends r-base r-cran-mgcv
+              gh release download model-birch-m7-v1 --pattern M7.rds --dir _station_m7
+              gh release download model-corylus-m7-v1 --pattern corylusM7.rds --dir _station_m7
+              echo 'c4d2a7927f61b1b8672ee19727c0bdffc118610702dea6113e35a89be8690140  _station_m7/M7.rds' | sha256sum --check
+              echo '70dfbc772c6900a7ec6ec3d5a4da1e5ba1ab3c864314a12f10dc2de01777a1a6  _station_m7/corylusM7.rds' | sha256sum --check
+              touch _station_m7/verified
+            ) || echo "::warning::Could not prepare station M7 model dependencies"
+          fi
+          model_dir=_station_m7
+          if [[ ! -f _station_m7/verified ]]; then model_dir=_missing_station_models; fi
+          bash scripts/refresh_station_release.sh _station_onset onset _stations/metadata.json \
+            "$WEATHER_ARCHIVE_PATH" "$model_dir" "$RUNNER_TEMP/station-onset-work"
+          if [[ -s _station_onset/onset-metadata.json ]]; then
+            cp -r _station_onset/. _stations/
           fi
       - uses: actions/upload-artifact@v4
         if: steps.refresh.outputs.ready == 'true'
@@ -83,6 +119,9 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    permissions:
+      contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -92,13 +131,19 @@ jobs:
       - run: python scripts/test_onset_calendar.py
       - run: python scripts/test_hourly_weather.py
       - run: node scripts/test_weather.mjs
+      - uses: actions/download-artifact@v4
+        if: needs.stations.result == 'success' && needs.stations.outputs.ready == 'true'
+        continue-on-error: true
+        with:
+          name: station-pages
+          path: _stations
       - name: Build website and forecast tiles
         run: |
           mkdir -p _site/forecast
-          cp index.html birch-viewer.js weather.js history.js stations.js station-charts.js source-mask*.json _site/
+          cp index.html birch-viewer.js weather.js history.js stations.js station-charts.js station-forecast-charts.js source-mask*.json _site/
           cp -r data _site/
-          python -u scripts/export_silam.py --region regional --work "$RUNNER_TEMP/silam" --dest _site/forecast/regional --weather-dest _weather --forecast-weather-dest _weather_forecast
-          python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe --forecast-weather-dest _weather_forecast
+          python -u scripts/export_silam.py --region regional --work "$RUNNER_TEMP/silam" --dest _site/forecast/regional --weather-dest _weather --forecast-weather-dest _weather_forecast --station-metadata _stations/metadata.json --station-output _station_models
+          python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe --forecast-weather-dest _weather_forecast --station-metadata _stations/metadata.json --station-output _station_models
           python -u scripts/merge_weather_forecast.py --root _weather_forecast --dest _weather_forecast/combined.nc
           du -sh _site _site/forecast/*
           test "$(du -sb _site | cut -f1)" -lt 950000000
@@ -145,12 +190,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python -u scripts/point_history.py _site
-      - uses: actions/download-artifact@v4
-        if: needs.stations.result == 'success' && needs.stations.outputs.ready == 'true'
+      - name: Archive and publish station pollen model forecasts
+        if: github.ref == 'refs/heads/main' && needs.stations.outputs.ready == 'true'
+        timeout-minutes: 12
         continue-on-error: true
-        with:
-          name: station-pages
-          path: _stations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p _station_models
+          bash scripts/refresh_station_release.sh _station_model_pages pollen-model _stations/metadata.json _station_models
+          if [[ -s _station_model_pages/pollen-models-metadata.json ]]; then
+            cp -r _station_model_pages/. _stations/
+          fi
       - name: Include station observations
         if: needs.stations.result == 'success' && needs.stations.outputs.ready == 'true'
         run: |
@@ -162,6 +214,12 @@ jobs:
               echo "::warning::Omitting station weather from Pages to stay within the site size limit"
               rm -f _stations/weather-metadata.json
               find _stations -name weather.json -type f -delete
+            fi
+            station_size=$(du -sb _stations | cut -f1)
+            if (( forecast_size + station_size >= 950000000 )); then
+              echo "::warning::Omitting station model display files to stay within the site size limit"
+              rm -f _stations/pollen-models-metadata.json _stations/onset-metadata.json
+              find _stations \( -name pollen-models.json -o -name onset.json \) -type f -delete
             fi
             mv _stations _site/stations
           fi

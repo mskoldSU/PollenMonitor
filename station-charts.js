@@ -22,9 +22,12 @@ const StationCharts = (() => {
     return Number(hourParts.format(candidate)) === local ? candidate : candidate - hour;
   }
 
-  function rangeFor(year, now = Date.now()) {
+  function rangeFor(year, now = Date.now(), forecastThrough) {
     const today = localDay(now);
-    if (year === today.slice(0, 4)) return [dayOffset(today, -5), dayOffset(today, 7)];
+    if (year === today.slice(0, 4)) {
+      const last = Date.parse(forecastThrough ?? '');
+      return [dayOffset(today, -5), Number.isFinite(last) && last > now ? localDay(last) : today];
+    }
     return [`${year}-04-01`, `${year}-04-14`];
   }
 
@@ -91,6 +94,11 @@ const StationCharts = (() => {
     y0: 0, y1: 1, line: {color: '#666c73', width: 1.25},
   });
 
+  function pollenTicks(top) {
+    const ticks = [0, 10, 100, 1000, 10000].filter(value => Math.sqrt(value) <= top);
+    return {tickmode: 'array', tickvals: ticks.map(Math.sqrt), ticktext: ticks.map(String)};
+  }
+
   function pollenPlot(days, values, bounds, levelNames, now, compact = false) {
     const x = days.map(date => iso(localHour(date, 12)));
     const formatHover = value => {
@@ -110,7 +118,6 @@ const StationCharts = (() => {
     });
     shapes.push(nowLine(now));
     const top = Math.sqrt(Math.max(12, ...values)) * 1.05;
-    const ticks = [0, 10, 100, 1000, 10000].filter(value => Math.sqrt(value) <= top);
     return {
       traces: [{
         type: 'bar', x, y: values.map(value => value === null ? null : Math.sqrt(value)),
@@ -125,7 +132,7 @@ const StationCharts = (() => {
       }],
       layout: {showlegend: false, margin: {l: 80, r: 24, t: 12, b: 55}, xaxis: timeAxis,
         yaxis: {title: 'Daily concentration (particles/m³)', range: [0, top],
-          fixedrange: true, tickmode: 'array', tickvals: ticks.map(Math.sqrt), ticktext: ticks.map(String)},
+          fixedrange: true, ...pollenTicks(top)},
         shapes},
     };
   }
@@ -294,5 +301,5 @@ const StationCharts = (() => {
   }
 
   return {dayOffset, daysBetween, localDay, localHour, rangeFor, level, legend,
-    pollenSeries, pollenPlot, dailyWeather, circularMean, weatherHours, weatherPlot};
+    pollenSeries, pollenPlot, dailyWeather, circularMean, weatherHours, weatherPlot, axis, nowLine, pollenTicks};
 })();

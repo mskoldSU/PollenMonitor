@@ -22,28 +22,29 @@ VARIABLES = {
     "wind_speed_10m": "m/s", "rain": "mm", "cloud_cover_low": "%",
     "wind_direction_10m": "°", "wind_gusts_10m": "m/s",
     "direct_radiation": "W/m²", "weather_code": "wmo code",
+    "precipitation": "mm",
 }
 SOURCES = {"era5": "ERA5 reanalysis", "recent": "Open-Meteo recent model data",
            "forecast": "Open-Meteo forecast"}
 SOURCE_INDEX = {source: i for i, source in enumerate(SOURCES)}
 PROBABILITY = list(VARIABLES).index("precipitation_probability")
 PAST_DAYS = 10
-FORECAST_DAYS = 10
+FORECAST_DAYS = 16
 BATCH_SIZE = 4
 HOUR = timedelta(hours=1)
 
 
-def request(endpoint, params):
+def request(endpoint, params, *, timeout=80, attempts=3):
     url = f"{endpoint}?{urlencode(params)}"
-    for attempt in range(3):
+    for attempt in range(attempts):
         try:
             headers = {"Accept": "application/json", "User-Agent": "PollenMonitor station archive"}
-            with urlopen(Request(url, headers=headers), timeout=80) as response:
+            with urlopen(Request(url, headers=headers), timeout=timeout) as response:
                 return json.load(response)
         except (URLError, OSError, ValueError) as error:
             if isinstance(error, HTTPError) and error.code not in (408, 429, 500, 502, 503, 504):
                 raise
-            if attempt == 2:
+            if attempt == attempts - 1:
                 raise
             delay = 2 ** (attempt + 1)
             if isinstance(error, HTTPError):
@@ -123,7 +124,7 @@ def missing_archive_start(data, year, stations, end, today):
     length = 24 * ((end - first).days + 1)
     for station, _ in stations:
         series = data.get(str(year), {}).get(station, {}).get("era5", {})
-        gap = next((i for i in range(length) if str(i) not in series), None)
+        gap = next((i for i in range(length) if str(i) not in series or series[str(i)][-1] is None), None)
         if gap is not None:
             start = min(start, first + timedelta(days=gap // 24))
     return start
@@ -187,11 +188,18 @@ def refresh(data, meta, fetch, now, clock=None):
 
 def publish(data, dest):
     years = {}
+    forecast_through = {}
     for year, sites in data.items():
         years[year] = sorted(station for station, streams in sites.items()
                              if any(streams.get(source) for source in SOURCES))
         for station in years[year]:
             streams = sites[station]
+            for index, row in streams.get("forecast", {}).items():
+                timestamp = (midnight(date(int(year), 1, 1)) + int(index) * HOUR).isoformat()
+                horizon = forecast_through.setdefault(station, {})
+                for variable, value in zip(VARIABLES, row[1:]):
+                    if value is not None and timestamp > horizon.get(variable, ""):
+                        horizon[variable] = timestamp
             # By hour: supersede stored forecasts with recent model data, then ERA5.
             by_hour = {}
             for source in ("forecast", "recent", "era5"):
@@ -228,8 +236,24 @@ def publish(data, dest):
             "schema": 1, "years": years, "variables": list(VARIABLES),
             "units": VARIABLES, "sources": list(SOURCES.values()),
             "provider": "Open-Meteo", "license": "https://creativecommons.org/licenses/by/4.0/",
-            "timeZone": "UTC", "endpoints": [FORECAST, ARCHIVE],
+            "timeZone": "UTC", "endpoints": [FORECAST, ARCHIVE], "forecastThrough": forecast_through,
         })
+
+def load_archive(path):
+    with gzip.open(path, "rt", encoding="utf-8") as file:
+        snapshot = json.load(file)
+    if snapshot["schema"] != 1:
+        raise ValueError("Unsupported weather archive schema")
+    data = snapshot["years"]
+    if snapshot["variables"] == list(VARIABLES)[:-1]:
+        for sites in data.values():
+            for streams in sites.values():
+                for rows in streams.values():
+                    for row in rows.values():
+                        row.append(None)
+    elif snapshot["variables"] != list(VARIABLES):
+        raise ValueError("Unsupported weather variable schema")
+    return data
 
 
 def main():
@@ -241,11 +265,7 @@ def main():
     args = parser.parse_args()
     data = {}
     if args.archive.exists():
-        with gzip.open(args.archive, "rt", encoding="utf-8") as file:
-            snapshot = json.load(file)
-        if snapshot["schema"] != 1 or snapshot["variables"] != list(VARIABLES):
-            parser.error("Unsupported weather archive schema")
-        data = snapshot["years"]
+        data = load_archive(args.archive)
     elif args.publish_only:
         parser.error("Cannot publish a missing weather archive")
     if not args.publish_only:
