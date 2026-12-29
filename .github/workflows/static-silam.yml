@@ -8,12 +8,20 @@ on:
       - 'birch-viewer.js'
       - 'weather.js'
       - 'history.js'
+      - 'stations.js'
+      - 'scripts/station_pollen.py'
+      - 'scripts/refresh_station_release.sh'
+      - 'scripts/test_station_pollen.py'
       - 'scripts/point_history.py'
       - 'scripts/export_silam.py'
       - 'scripts/hourly_weather.py'
       - 'scripts/test_hourly_weather.py'
       - 'scripts/test_weather.mjs'
   workflow_dispatch:
+    inputs:
+      station_year:
+        description: Optional calendar year to refresh in full (e.g. 2025)
+        type: string
   schedule:
     - cron: '0 6 * * *'
       timezone: 'Europe/Stockholm'
@@ -24,7 +32,37 @@ concurrency:
   group: static-silam-pages
   cancel-in-progress: false
 jobs:
+  stations:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      ready: ${{ steps.refresh.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/test_station_pollen.py
+      - name: Refresh and restore station observations
+        id: refresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STATION_YEAR: ${{ inputs.station_year }}
+        run: bash scripts/refresh_station_release.sh _stations
+      - uses: actions/upload-artifact@v4
+        if: steps.refresh.outputs.ready == 'true'
+        with:
+          name: station-pages
+          path: _stations
+          if-no-files-found: error
+          retention-days: 1
   build:
+    needs: stations
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -39,7 +77,7 @@ jobs:
       - name: Build website and forecast tiles
         run: |
           mkdir -p _site/forecast
-          cp index.html birch-viewer.js weather.js history.js source-mask*.json _site/
+          cp index.html birch-viewer.js weather.js history.js stations.js source-mask*.json _site/
           cp -r data _site/
           python -u scripts/export_silam.py --region regional --work "$RUNNER_TEMP/silam" --dest _site/forecast/regional --weather-dest _weather --forecast-weather-dest _weather_forecast
           python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe --forecast-weather-dest _weather_forecast
@@ -89,6 +127,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python -u scripts/point_history.py _site
+      - uses: actions/download-artifact@v4
+        if: needs.stations.result == 'success' && needs.stations.outputs.ready == 'true'
+        continue-on-error: true
+        with:
+          name: station-pages
+          path: _stations
+      - name: Include station observations
+        if: needs.stations.result == 'success' && needs.stations.outputs.ready == 'true'
+        run: |
+          if [[ -s _stations/metadata.json ]]; then
+            du -sh _stations
+            mv _stations _site/stations
+          fi
       - name: Check final website size
         run: du -sb _site && test "$(du -sb _site | cut -f1)" -lt 950000000
       - uses: actions/upload-pages-artifact@v3
