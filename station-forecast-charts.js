@@ -9,6 +9,12 @@ const StationForecastCharts = (() => {
   const weatherLabels = {era5_seamless: 'ERA5-Seamless', recent: 'Recent Open-Meteo model',
     forecast: 'Open-Meteo forecast'};
 
+  const onsetTaxa = Object.freeze({
+    '2a2a2a2a-2a2a-4a2a-aa2a-2a313a323332': 'birch',
+    '2a2a2a2a-2a2a-4a2a-aa2a-2a313a323233': 'hazel',
+  });
+  const onsetTaxon = id => Object.hasOwn(onsetTaxa,id) ? onsetTaxa[id] : undefined;
+
   function pollenSources(files, taxon, overlap) {
     const sources = {};
     for (const file of files) {
@@ -104,13 +110,15 @@ const StationForecastCharts = (() => {
     return visible;
   }
 
-  function onsetPlot(days, files, now, compact) {
+  function onsetPlot(days, files, now, compact, selectedTaxon) {
     const dates = days.flatMap((date,i) => i>0 && date.endsWith('-01-01') ? [null,date] : [date]);
     const times = dates.map(date => date ? iso(StationCharts.localHour(date,12)) : null);
     const traces = [];
     const observed = new Set();
     let available = 0;
-    for (const [taxon, label] of Object.entries(onsetLabels)) {
+    if (Object.hasOwn(onsetLabels,selectedTaxon)) {
+      const taxon = selectedTaxon;
+      const label = onsetLabels[taxon];
       const rows = Object.assign({}, ...files.map(file => file.series[taxon] ?? {}));
       const values = dates.map(date => rows[date]?.[1] ?? null);
       available += values.filter(value => value !== null).length;
@@ -147,9 +155,114 @@ const StationForecastCharts = (() => {
     }
     shapes.push(StationCharts.nowLine(now));
     return {traces, available, layout: {showlegend:true, legend:{orientation:'h', x:0, y:-0.2},
-      margin:{l:65,r:24,t:20,b:96}, xaxis:StationCharts.axis(days,compact),
+      margin:{l:80,r:24,t:20,b:96}, xaxis:StationCharts.axis(days,compact),
       yaxis:{title:'P(onset by date)',range:[0,1],fixedrange:true}, shapes}};
   }
 
-  return {addPollen, dailyMeans, pollenSources, onsetPlot};
+  function phenologySources(files,taxon,field) {
+    const sources = {};
+    for (const file of files) {
+      const base = Date.UTC(file.year,0,1);
+      const series = file.phenology?.[taxon]?.[field] ?? {};
+      for (const [source,rows] of Object.entries(series)) {
+        const points = sources[source] ??= new Map();
+        for (const [offset,value,vintage] of rows)
+          points.set(base+offset*hour,{value,vintage:file.vintages[vintage]});
+      }
+    }
+    return sources;
+  }
+
+  const sameVintage = (a,b) => a.vintage.join() === b.vintage.join();
+  const fraction = value => Math.max(0,Math.min(1,value));
+
+  function phenologyExtension(regional,europe,field) {
+    const raw = new Map(), adjusted = new Map(), handovers = [];
+    let anchor, previous;
+    const entries = [...europe].sort(([a],[b]) => a-b);
+    for (const [time,row] of entries) {
+      const north = regional.get(time);
+      if (north) {
+        const nativeEnd = Date.parse(north.vintage[0]) + 48*hour;
+        anchor = time === nativeEnd ? {time,north,europe:row} : null;
+      } else {
+        const reset = previous && (field === 'heatSum'
+          ? row.value < previous.row.value-1e-8 : row.value > previous.row.value+1e-8);
+        const sameSeason = previous &&
+          StationCharts.localDay(time-1).slice(0,4) === StationCharts.localDay(previous.time-1).slice(0,4);
+        if (!previous || time-previous.time !== hour || !sameSeason || reset ||
+            (anchor && !sameVintage(anchor.europe,row))) anchor = null;
+        if (anchor) {
+          const value = field === 'heatSum' ? Math.max(0,anchor.north.value+row.value-anchor.europe.value)
+            : fraction(anchor.north.value)*(anchor.europe.value === 0 ? 1 :
+              Math.min(1,fraction(row.value)/fraction(anchor.europe.value)));
+          if (previous.time === anchor.time) handovers.push(time);
+          adjusted.set(time,{...row,value,native:row.value,anchor:anchor.time,regionalVintage:anchor.north.vintage,
+            held:field === 'pollenLeft' && anchor.europe.value === 0});
+        } else {
+          raw.set(time,row);
+        }
+      }
+      previous = {time,row};
+    }
+    return {raw,adjusted,handovers};
+  }
+
+  function phenologyPlot(days, files, taxon, field, now, compact, overlap) {
+    const sources = phenologySources(files,taxon,field);
+    const regional = sources.regional ?? new Map(), europe = sources.europe ?? new Map();
+    const combined = overlap ? {raw:europe, adjusted:new Map(), handovers:[]}
+      : phenologyExtension(regional,europe,field);
+    const traces = [];
+    const axis = StationCharts.axis(days,compact);
+    const left = Date.parse(axis.range[0]), right = Date.parse(axis.range[1]);
+    const pollenLeft = field === 'pollenLeft';
+    const display = value => pollenLeft ? 100*fraction(value) : value;
+    const units = pollenLeft ? '%' : ' deg_time';
+    let available = 0, anchored = 0, held = false;
+    for (const [points,name,color,derived] of [
+      [regional,labels.regional,colors.regional,false],
+      [combined.raw,labels.europe+' · native',colors.europe,false],
+      [combined.adjusted,labels.europe+' · anchored',colors.europe,true],
+    ]) {
+      const tracesByAge = new Map();
+      for (const [time,row] of [...points].sort(([a],[b]) => a-b)) {
+        if (time < left || time > right) continue;
+        const past = time < now;
+        const trace = tracesByAge.get(past) ?? {x:[],y:[],customdata:[],last:null};
+        if (trace.last && (time-trace.last.time !== hour || !sameVintage(row,trace.last.row))) {
+          trace.x.push(null); trace.y.push(null); trace.customdata.push(null);
+        }
+        trace.x.push(iso(time));
+        trace.y.push(display(row.value));
+        const provenance = derived ? `Europe native value: ${display(row.native)}${units}<br>`+
+          `Anchored at ${iso(row.anchor)} · ${vintageText(row.regionalVintage)}` : 'Native SILAM value';
+        trace.customdata.push([vintageText(row.vintage),provenance]);
+        trace.last = {time,row};
+        tracesByAge.set(past,trace);
+        available++;
+        if (derived) anchored++;
+        held ||= Boolean(row.held);
+      }
+      for (const [past,trace] of tracesByAge) {
+        delete trace.last;
+        traces.push({...trace,name:`${name} · ${past ? 'archived' : 'forecast'}`,type:'scatter',
+          mode:'lines+markers',connectgaps:false,marker:{size:3,color},
+          line:{color,width:1.75,dash:past ? 'dot' : derived ? 'dash' : 'solid'},
+          hovertemplate:`%{x|%d %b %Y %H:%M} UTC<br>%{y:.5g}${units}<br>%{customdata[0]}<br>%{customdata[1]}<extra>%{fullData.name}</extra>`});
+      }
+    }
+    if (!traces.length) traces.push({x:[left,right].map(iso),y:[null,null],type:'scatter',showlegend:false});
+    const handovers = combined.handovers.filter(time => time >= left && time <= right);
+    const shapes = handovers.map(time => ({...StationCharts.nowLine(time),
+      line:{dash:'dash',color:colors.europe,width:1}}));
+    shapes.push(StationCharts.nowLine(now));
+    return {traces,available,anchored,held,handovers,layout:{
+      showlegend:true, legend:{orientation:'h',x:0,y:-0.24},margin:{l:80,r:24,t:16,b:110},
+      xaxis:axis,yaxis:pollenLeft ? {title:'Pollen left (%)',range:[0,100],fixedrange:true}
+        : {title:'Heat sum (deg_time)',rangemode:'tozero',fixedrange:true},shapes,
+    }};
+  }
+
+  return {addPollen, dailyMeans, pollenSources, onsetPlot, onsetTaxon, phenologyPlot, phenologyExtension};
 })();
