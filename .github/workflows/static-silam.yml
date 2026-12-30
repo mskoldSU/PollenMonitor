@@ -31,9 +31,6 @@ on:
       station_year:
         description: Optional calendar year to refresh in full (e.g. 2025)
         type: string
-  schedule:
-    - cron: '0 6 * * *'
-      timezone: 'Europe/Stockholm'
 permissions:
   contents: read
   actions: read
