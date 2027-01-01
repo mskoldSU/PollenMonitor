@@ -72,9 +72,25 @@ stage_weather() {
     cp "$1" "$WEATHER_ARCHIVE_PATH"
   fi
 }
+# Allow transient GitHub release-asset failures to recover before falling back.
+download_archive() {
+  local asset=$1 delay
+  for delay in 0 5 15 30; do
+    if (( delay > 0 )); then
+      echo "::warning::Retrying station archive download $asset in ${delay}s" >&2
+      sleep "$delay"
+    fi
+    rm -f "$archive"
+    if gh release download "$tag" --pattern "$asset" --output "$archive" --clobber; then
+      return 0
+    fi
+  done
+  rm -f "$archive"
+  return 1
+}
 for asset in "${assets[@]}"; do
   rm -rf "$work/previous"
-  if gh release download "$tag" --pattern "$asset" --output "$archive" --clobber &&
+  if download_archive "$asset" &&
      python "$program" --archive "$archive" --site "$work/previous" --publish-only &&
      [[ -s "$work/previous/$marker" ]]; then
     stage_weather "$archive" "${2:-}"
