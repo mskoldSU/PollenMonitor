@@ -17,6 +17,7 @@ from benchmark_silam import TAXA
 TILE = 32
 REGIONS = ('regional', 'europe')
 SPECIES = ('birch', 'hazel')
+HISTORY_DAYS = 7
 LIMIT = 930_000_000  # Leave room for directories and manifests under the strict 950 MB check.
 
 
@@ -124,7 +125,7 @@ def prior_sites():
         print('::warning::History listing unavailable, publishing current forecast only')
         return
     seen=set()
-    cutoff=(datetime.now().date()-timedelta(days=7)).isoformat()
+    cutoff=(datetime.now().date()-timedelta(days=HISTORY_DAYS)).isoformat()
     for run in runs:
         day=run['created_at'][:10]
         if day<cutoff: break
@@ -146,7 +147,7 @@ def prior_sites():
             if index.exists() and any(g['days'] for g in read(index).values()): break
 
 
-def build(site, sources, files=None):
+def build(site, sources, files=None, reserve=None):
     target=site/'history'
     target.mkdir()
     grids={k:read(site/'forecast'/k/'manifest.json') for k in REGIONS}
@@ -161,8 +162,10 @@ def build(site, sources, files=None):
             today=dates[region]
             if region in old and old[region]['grid']==grid:
                 for day,meta in old[region]['days'].items():
-                    if 1<=(today-date.fromisoformat(day)).days<=28 and day not in items:
-                        shutil.copytree(root/'history'/region/day,target/region/day)
+                    age=(today-date.fromisoformat(day)).days
+                    source_day=root/'history'/region/day
+                    if 1<=age<=HISTORY_DAYS and day not in items and source_day.is_dir():
+                        shutil.copytree(source_day,target/region/day)
                         items[day]=meta
             folder=root/'forecast'/region
             if not (folder/'manifest.json').exists(): continue
@@ -171,7 +174,7 @@ def build(site, sources, files=None):
             stamp=snapshot_dates(m)
             age=(today-stamp).days
             day=stamp.isoformat()
-            if not 1<=age<=28 or day in items: continue
+            if not 1<=age<=HISTORY_DAYS or day in items: continue
             dest=target/region/day
             meta=items[day]={}
             meta['pollen']=dict(size=save_tiles(dest/'pollen',native_tiles(folder,m)))
@@ -184,9 +187,12 @@ def build(site, sources, files=None):
                 except (OSError,ValueError,AssertionError,subprocess.CalledProcessError) as err:
                     print(f'::warning::No hourly weather for {region} {day}: {err}')
             print(region,day,meta,flush=True)
-    total=sum(p.stat().st_size for p in site.rglob('*') if p.is_file())
+    site_bytes=sum(p.stat().st_size for p in site.rglob('*') if p.is_file())
+    reserve_bytes=(sum(p.stat().st_size for p in reserve.rglob('*') if p.is_file())
+                   if reserve and reserve.exists() else 0)
+    total=site_bytes+reserve_bytes
     # Drop oldest historical layers as necessary. Never change spatial or time resolution.
-    for age in range(28,0,-1):
+    for age in range(HISTORY_DAYS,0,-1):
         for kind in ('weather','pollen','onset'):
             if total<=LIMIT: break
             for region in REGIONS:
@@ -194,11 +200,15 @@ def build(site, sources, files=None):
                 day_meta=index[region]['days'].get(day,{})
                 meta=day_meta.pop(kind,None)
                 if meta:
-                    shutil.rmtree(target/region/day/kind)
+                    shutil.rmtree(target/region/day/kind,ignore_errors=True)
                     total-=meta['size']
-                    if not day_meta: del index[region]['days'][day]
+                    if not day_meta:
+                        del index[region]['days'][day]
+                        shutil.rmtree(target/region/day,ignore_errors=True)
     (target/'index.json').write_text(json.dumps(index))
-    print('Website payload including history',total)
+    site_bytes=sum(p.stat().st_size for p in site.rglob('*') if p.is_file())
+    print('Website payload including history and reserved station display data',total,
+          'site bytes',site_bytes,'station reserve bytes',reserve_bytes)
 
 
 if __name__=='__main__':
@@ -206,5 +216,7 @@ if __name__=='__main__':
     parser.add_argument('site',type=Path)
     parser.add_argument('--previous',type=Path,nargs='+')
     parser.add_argument('--files',type=Path)
+    parser.add_argument('--reserve-dir',type=Path,
+                        help='Payload to keep room for while evicting optional grid history')
     args=parser.parse_args()
-    build(args.site,args.previous or prior_sites(),args.files)
+    build(args.site,args.previous or prior_sites(),args.files,args.reserve_dir)
