@@ -22,6 +22,10 @@ on:
       - 'scripts/refresh_station_release.sh'
       - 'scripts/test_station_pollen.py'
       - 'scripts/point_history.py'
+      - 'scripts/test_point_history.py'
+      - 'scripts/test_silam_encoding.py'
+      - 'scripts/benchmark_silam_encoding.py'
+      - 'scripts/benchmark_silam_decode.mjs'
       - 'scripts/export_silam.py'
       - 'scripts/hourly_weather.py'
       - 'scripts/test_hourly_weather.py'
@@ -125,6 +129,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install netCDF4 numpy scipy
+      - run: python scripts/test_point_history.py
+      - run: python scripts/test_silam_encoding.py
       - run: python scripts/test_station_forecasts.py StationForecastTest.test_silam_phenology_stencil
       - run: python scripts/test_onset_calendar.py
       - run: python scripts/test_hourly_weather.py
@@ -184,10 +190,6 @@ jobs:
           Rscript --vanilla scripts/predict_birch.R _onset_input/corylusM7.rds _onset_input/history _weather_forecast/combined.nc _hazel_output hazel
           python scripts/export_birch.py --src _hazel_output --dest _site/forecast/hazel
           cat _hazel_output/summary.txt >> "$GITHUB_STEP_SUMMARY"
-      - name: Retain available daily point forecasts
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python -u scripts/point_history.py _site
       - name: Archive and publish station pollen model forecasts
         if: github.ref == 'refs/heads/main' && needs.stations.outputs.ready == 'true'
         timeout-minutes: 12
@@ -201,6 +203,10 @@ jobs:
           if [[ -s _station_model_pages/pollen-models-metadata.json ]]; then
             cp -r _station_model_pages/. _stations/
           fi
+      - name: Retain available daily point forecasts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -u scripts/point_history.py _site --reserve-dir _stations
       - name: Include station observations
         if: needs.stations.result == 'success' && needs.stations.outputs.ready == 'true'
         run: |
