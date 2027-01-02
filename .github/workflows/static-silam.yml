@@ -16,6 +16,7 @@ on:
       - 'source-mask.json'
       - 'source-mask-europe.json'
       - 'scripts/export_silam.py'
+      - 'scripts/daily_silam.py'
       - 'scripts/export_birch.py'
       - 'scripts/point_history.py'
       - 'scripts/hourly_weather.py'
@@ -129,12 +130,16 @@ jobs:
           python-version: '3.12'
       - run: pip install netCDF4 numpy scipy
       - run: python scripts/test_pages_publish.py
+      - run: python scripts/test_pages_size_report.py
+      - run: python scripts/test_daily_silam.py
       - run: python scripts/test_point_history.py
       - run: python scripts/test_silam_encoding.py
       - run: python scripts/test_station_forecasts.py StationForecastTest.test_silam_phenology_stencil
       - run: python scripts/test_onset_calendar.py
       - run: python scripts/test_hourly_weather.py
       - run: node scripts/test_weather.mjs
+      - run: node scripts/test_point_series.mjs
+      - run: node scripts/test_daily_map.mjs
       - uses: actions/download-artifact@v4
         if: needs.stations.result == 'success' && needs.stations.outputs.ready == 'true'
         continue-on-error: true
@@ -144,7 +149,7 @@ jobs:
       - name: Build website and forecast tiles
         run: |
           mkdir -p _site/forecast
-          cp index.html birch-viewer.js weather.js history.js stations.js station-charts.js station-forecast-charts.js source-mask*.json _site/
+          cp index.html birch-viewer.js weather.js history.js point-series.js stations.js station-charts.js station-forecast-charts.js source-mask*.json _site/
           cp -r data _site/
           python -u scripts/export_silam.py --region regional --work "$RUNNER_TEMP/silam" --dest _site/forecast/regional --weather-dest _weather --forecast-weather-dest _weather_forecast --station-metadata _stations/metadata.json --station-output _station_models
           python -u scripts/export_silam.py --region europe --work "$RUNNER_TEMP/silam" --dest _site/forecast/europe --forecast-weather-dest _weather_forecast --station-metadata _stations/metadata.json --station-output _station_models
@@ -247,6 +252,7 @@ jobs:
             --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             | tee "$RUNNER_TEMP/pages-provenance-summary.json"
           cat "$RUNNER_TEMP/pages-provenance-summary.json" >> "$GITHUB_STEP_SUMMARY"
+          python scripts/pages_size_report.py _site | tee "$RUNNER_TEMP/pages-size-report.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Check final website size
         run: du -sb _site && test "$(du -sb _site | cut -f1)" -lt 950000000
       - uses: actions/upload-pages-artifact@v3
