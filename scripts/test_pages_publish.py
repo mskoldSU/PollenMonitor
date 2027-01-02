@@ -5,6 +5,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from datetime import date, timedelta
 
 import pages_publish as pages
 
@@ -26,20 +27,33 @@ def make_site(root, run_id="10", data_sha=SHA_A):
     (root / "stations" / "metadata.json").write_text('{"schema":1,"stations":{}}\n')
     for region in ("regional", "europe"):
         folder = root / "forecast" / region
-        for taxon in pages.TAXA:
-            path = folder / taxon / "0_0_0.bin.gz"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"compressed forecast tile")
-        manifest = {"format":"silam-f32-gzip-v2", "region":region,
-                    "nx":1, "ny":1, "tile_size":32, "block_hours":12,
-                    "times":["2027-01-01T01:00:00Z"], "taxa":list(pages.TAXA),
-                    "tile_count":len(pages.TAXA), "compressed_bytes":
-                    sum((folder / taxon / "0_0_0.bin.gz").stat().st_size for taxon in pages.TAXA),
-                    "weather":{"format":"i16le-gzip-v1","path":"weather/2027010100",
-                               "compressed_bytes":len(b"weather tile")}}
-        weather_tile = folder / "weather" / "2027010100" / "0_0.bin.gz"
-        weather_tile.parent.mkdir(parents=True, exist_ok=True)
-        weather_tile.write_bytes(b"weather tile")
+        horizon=2 if region=="regional" else 5
+        days=[]
+        for offset in range(horizon):
+            day=(date(2027,1,1)+timedelta(days=offset)).isoformat()
+            day_bytes=0
+            for taxon in pages.TAXA:
+                path=folder / "days" / day / taxon / "0_0.bin.gz"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"compressed forecast tile")
+                day_bytes+=path.stat().st_size
+            days.append({"date":day,"forecast_hour_start":offset*24+1,
+                         "model_run_utc":"2027-01-01T00:00:00+00:00",
+                         "forecast_hour_end":(offset+1)*24,"tile_count":len(pages.TAXA),
+                         "compressed_bytes":day_bytes})
+        variables=["cnc_mean","heatsum_eod","poll_left_eod"]
+        manifest = {"format":"silam-daily-f32-gzip-v1", "region":region,
+                    "source":"https://example.test/run.nc4","model_run_utc":"2027-01-01T00:00:00+00:00",
+                    "nx":1, "ny":1, "tile_size":32, "days":days,
+                    "taxa":list(pages.TAXA),"variables":variables,
+                    "aggregation":{**{name:"documented" for name in variables},
+                                   "missing_values":"NaN is missing; exact zero retained"},
+                    "units":{name:"unit" for name in variables},
+                    "tile_count":len(pages.TAXA)*horizon,
+                    "compressed_bytes":sum(d["compressed_bytes"] for d in days),
+                    "projection":{"pole":26.7 if region=="regional" else 30,
+                                  "centralLon":15 if region=="regional" else 0},
+                    "x0":0,"y0":0,"dx":1,"dy":1}
         (folder / "manifest.json").write_text(json.dumps(manifest))
     for species in ("birch", "hazel"):
         folder = root / "forecast" / species
@@ -48,7 +62,10 @@ def make_site(root, run_id="10", data_sha=SHA_A):
     history = root / "history"
     history.mkdir(exist_ok=True)
     (history / "index.json").write_text(json.dumps({
-        region:{"grid":{},"days":{}} for region in ("regional","europe")
+        region:{"grid":{"nx":1,"ny":1,"x0":0,"y0":0,"dx":1,"dy":1,
+                        "projection":{"pole":26.7 if region=="regional" else 30,
+                                      "centralLon":15 if region=="regional" else 0}},"days":{}}
+        for region in ("regional","europe")
     }))
     provenance = {"schema":1,
                   "data":{"workflow":"static-silam.yml","runId":str(run_id),"commit":data_sha,
@@ -132,8 +149,8 @@ class PagesPublishTest(unittest.TestCase):
             with self.assertRaisesRegex(pages.SnapshotError, "manifest shape"):
                 pages.validate_site(site, "10", SHA_A)
             make_site(site)
-            (site / "forecast" / "regional" / "BIRCH_m22" / "0_0_0.bin.gz").unlink()
-            with self.assertRaisesRegex(pages.SnapshotError, "expected 1"):
+            (site / "forecast" / "regional" / "days" / "2027-01-01" / "BIRCH_m22" / "0_0.bin.gz").unlink()
+            with self.assertRaisesRegex(pages.SnapshotError, "invalid daily map tiles"):
                 pages.validate_site(site, "10", SHA_A)
             make_site(site)
             with self.assertRaisesRegex(pages.SnapshotError, "run id"):
@@ -141,6 +158,23 @@ class PagesPublishTest(unittest.TestCase):
             (site / "stations" / "metadata.json").unlink()
             with self.assertRaisesRegex(pages.SnapshotError, "metadata is missing"):
                 pages.validate_site(site, "10", SHA_A)
+
+    def test_frontend_overlay_rejects_old_hourly_schema_and_published_hourly_weather(self):
+        with tempfile.TemporaryDirectory() as work:
+            site=Path(work)/"site"
+            make_site(site)
+            manifest_path=site/"forecast/europe/manifest.json"
+            manifest=json.loads(manifest_path.read_text())
+            manifest["format"]="silam-f32-gzip-v2"
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(pages.SnapshotError,"daily forecast format"):
+                pages.validate_site(site,"10",SHA_A)
+            make_site(site)
+            weather=site/"forecast/regional/weather/0_0.bin.gz"
+            weather.parent.mkdir(parents=True)
+            weather.write_bytes(b"old hourly grid")
+            with self.assertRaisesRegex(pages.SnapshotError,"Unexpected hourly full-grid tiles"):
+                pages.validate_site(site,"10",SHA_A)
 
     def test_artifact_unpack_rejects_path_traversal(self):
         with tempfile.TemporaryDirectory() as work:
@@ -155,7 +189,7 @@ class PagesPublishTest(unittest.TestCase):
             self.assertFalse((root / "outside").exists())
 
     def test_change_classes_separate_frontend_data_and_tests(self):
-        self.assertEqual(pages.classify_changes(["index.html", "weather.js"]),
+        self.assertEqual(pages.classify_changes(["index.html", "weather.js", "point-series.js"]),
                          {"full":False,"frontend":True})
         self.assertEqual(pages.classify_changes(["source-mask.json", "data/ne_50m_lakes.geojson"]),
                          {"full":True,"frontend":False})
