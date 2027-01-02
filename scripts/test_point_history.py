@@ -42,19 +42,23 @@ def write_manifest(root, region, run_day, *, tiles=False, tile_value=1):
     (folder / "manifest.json").write_text(json.dumps(data))
 
 
-def add_history_day(root, region, day, layers=("pollen", "weather", "onset"), size=64):
+def add_history_day(root, region, day, layers=("pollen", "onset"), size=64):
+    result = {}
     for kind in layers:
         folder = root / "history" / region / day / kind
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "tile.gz").write_bytes(bytes([len(day) + len(kind)]) * size)
-    return {kind: {"size": size} for kind in layers}
+        data=(gzip.compress(np.full((9,1,1),len(day)+len(kind),dtype='<f4').tobytes(),mtime=0)
+              if kind=='pollen' else bytes([len(day)+len(kind)])*size)
+        (folder / ("0_0.gz" if kind=='pollen' else "tile.gz")).write_bytes(data)
+        result[kind] = {"size": len(data)}
+    return result
 
 
 def write_history_index(root, region, items):
     index_path = root / "history" / "index.json"
     index_path.parent.mkdir(parents=True, exist_ok=True)
     index = json.loads(index_path.read_text()) if index_path.exists() else {}
-    index[region] = {"grid": history.geometry(dict(**GRID)), "days": items}
+    index[region] = {"format":history.HISTORY_FORMAT,"grid": history.geometry(dict(**GRID)), "days": items}
     index_path.write_text(json.dumps(index))
 
 
@@ -91,7 +95,7 @@ class PointHistoryTests(unittest.TestCase):
             items = add_history_day(first, "europe", day)
             index_path = first / "history/index.json"
             index = json.loads(index_path.read_text())
-            index.setdefault("europe", {"grid": history.geometry(GRID), "days": {}})["days"][day] = items
+            index.setdefault("europe", {"format":history.HISTORY_FORMAT,"grid": history.geometry(GRID), "days": {}})["days"][day] = items
             index_path.write_text(json.dumps(index))
         write_manifest(first, "europe", date.fromisoformat(duplicate_day), tiles=True, tile_value=31)
 
@@ -115,7 +119,7 @@ class PointHistoryTests(unittest.TestCase):
         items = {}
         for age in range(1, history.HISTORY_DAYS + 1):
             day = (RUN_DAY - timedelta(days=age)).isoformat()
-            items[day] = add_history_day(old, "regional", day, size=1000)
+            items[day] = add_history_day(old, "regional", day, size=500)
         write_history_index(old, "regional", items)
         reserve = self.root / "stations"
         station = reserve / "display.json"
@@ -126,7 +130,7 @@ class PointHistoryTests(unittest.TestCase):
         base = sum(path.stat().st_size for path in self.site.rglob("*") if path.is_file())
         reserved = sum(path.stat().st_size for path in reserve.rglob("*") if path.is_file())
         original_limit = history.LIMIT
-        history.LIMIT = base + reserved + 6500
+        history.LIMIT = base + reserved + 4500
         try:
             history.build(self.site, [old], reserve=reserve)
         finally:
@@ -136,9 +140,31 @@ class PointHistoryTests(unittest.TestCase):
         self.assertTrue(station.is_file())
         total = (sum(path.stat().st_size for path in self.site.rglob("*") if path.is_file())+
                  sum(path.stat().st_size for path in reserve.rglob("*") if path.is_file()))
-        self.assertLessEqual(total, base + reserved + 6500)
-        self.assertLess(len(index["regional"]["days"]), history.HISTORY_DAYS)
+        self.assertLessEqual(total, base + reserved + 4500)
+        self.assertEqual(len(index["regional"]["days"]), history.HISTORY_DAYS)
+        self.assertTrue(all("onset" in layers for layers in index["regional"]["days"].values()))
+        self.assertTrue(any("pollen" not in layers for layers in index["regional"]["days"].values()))
         self.assertNotIn((RUN_DAY-timedelta(days=8)).isoformat(), index["regional"]["days"])
+
+    def test_legacy_hourly_history_migrates_to_daily_mean_and_end_of_day_states(self):
+        prior=self.root/'legacy'
+        day=(RUN_DAY-timedelta(days=1)).isoformat()
+        pollen=prior/'history'/'regional'/day/'pollen'
+        pollen.mkdir(parents=True)
+        hourly=np.arange(9*24,dtype='<f4').reshape(9,24,1,1)
+        (pollen/'0_0.gz').write_bytes(gzip.compress(hourly.tobytes(),mtime=0))
+        index={'regional':{'grid':history.geometry(dict(**GRID)),
+                           'days':{day:{'pollen':{'size':(pollen/'0_0.gz').stat().st_size}}}}}
+        (prior/'history/index.json').write_text(json.dumps(index))
+        history.build(self.site,[prior])
+        data=np.frombuffer(gzip.decompress((self.site/'history'/'regional'/day/'pollen'/'0_0.gz').read_bytes()),
+                           dtype='<f4')
+        expected=[]
+        for taxon in range(3):
+            expected.extend([float(np.mean(hourly[taxon*3, :, 0, 0])),
+                             float(hourly[taxon*3+1, 23, 0, 0]),
+                             float(hourly[taxon*3+2, 23, 0, 0])])
+        np.testing.assert_allclose(data,expected)
 
 
 if __name__ == "__main__":
