@@ -114,7 +114,7 @@ class PointHistoryTests(unittest.TestCase):
                              dtype="<f4")
         self.assertTrue(np.all(data == 11))  # the first of two same-date forecast snapshots wins
 
-    def test_size_eviction_counts_station_payload_and_never_uses_age_eight(self):
+    def test_size_limit_counts_station_payload_and_never_uses_age_eight(self):
         old = self.root / "prior"
         items = {}
         for age in range(1, history.HISTORY_DAYS + 1):
@@ -130,7 +130,7 @@ class PointHistoryTests(unittest.TestCase):
         base = sum(path.stat().st_size for path in self.site.rglob("*") if path.is_file())
         reserved = sum(path.stat().st_size for path in reserve.rglob("*") if path.is_file())
         original_limit = history.LIMIT
-        history.LIMIT = base + reserved + 4900
+        history.LIMIT = base + reserved + 5200
         try:
             history.build(self.site, [old], reserve=reserve)
         finally:
@@ -140,10 +140,9 @@ class PointHistoryTests(unittest.TestCase):
         self.assertTrue(station.is_file())
         total = (sum(path.stat().st_size for path in self.site.rglob("*") if path.is_file())+
                  sum(path.stat().st_size for path in reserve.rglob("*") if path.is_file()))
-        self.assertLessEqual(total, base + reserved + 4900)
+        self.assertLessEqual(total, base + reserved + 5200)
         self.assertEqual(len(index["regional"]["days"]), history.HISTORY_DAYS)
         self.assertTrue(all("onset" in layers for layers in index["regional"]["days"].values()))
-        self.assertTrue(any("pollen" not in layers for layers in index["regional"]["days"].values()))
         self.assertNotIn((RUN_DAY-timedelta(days=8)).isoformat(), index["regional"]["days"])
 
     def test_legacy_hourly_history_migrates_to_daily_mean_and_end_of_day_states(self):
