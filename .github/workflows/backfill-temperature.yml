@@ -1,8 +1,5 @@
 name: Backfill winter chilling temperatures
 on:
-  push:
-    paths:
-      - '.github/workflows/backfill-temperature.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,10 +8,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   backfill:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -35,6 +34,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           files=(_backfill/*.nc)
+          published_new_asset=false
           for month in 2026-11 2026-12; do
             tag="weather-$month"
             monthfiles=(_backfill/regional-temperature-"$month"-*.nc)
@@ -51,12 +51,17 @@ jobs:
               else
                 gh release upload "$tag" "$file"
                 echo "Archived: $name"
+                published_new_asset=true
               fi
             done
           done
           echo "Backfill files: ${#files[@]}" >> "$GITHUB_STEP_SUMMARY"
           if [[ -f _backfill/backfill-report.json ]]; then
             cat _backfill/backfill-report.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == 'workflow_dispatch' && "$published_new_asset" == true ]]; then
+            gh workflow run static-silam.yml --ref main
+            echo 'Dispatched a full Pages refresh because new archived temperature data was added.' >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/upload-artifact@v4
         if: always()

@@ -4,32 +4,30 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/static-silam.yml'
-      - 'index.html'
-      - 'birch-viewer.js'
-      - 'weather.js'
-      - 'history.js'
-      - 'stations.js'
-      - 'station-charts.js'
-      - 'station-forecast-charts.js'
+      - '.github/workflows/frontend-pages.yml'
+      - '.github/workflows/build-europe-mask.yml'
+      - '.github/workflows/backfill-temperature.yml'
+      - '.github/workflows/validate-birch-model.yml'
+      - '.github/workflows/validate-corylus-model.yml'
+      - 'scripts/pages_publish.py'
+      - 'scripts/build_source_mask.py'
+      - 'scripts/backfill_temperature.py'
+      - 'data/**'
+      - 'source-mask.json'
+      - 'source-mask-europe.json'
+      - 'scripts/export_silam.py'
+      - 'scripts/export_birch.py'
+      - 'scripts/point_history.py'
+      - 'scripts/hourly_weather.py'
+      - 'scripts/merge_weather_forecast.py'
       - 'scripts/station_onset.py'
+      - 'scripts/predict_birch.R'
       - 'scripts/predict_station_onset.R'
       - 'scripts/station_pollen_models.py'
-      - 'scripts/test_station_forecasts.py'
       - 'scripts/station_pollen.py'
       - 'scripts/station_weather.py'
-      - 'scripts/test_station_weather.py'
-      - 'scripts/test_station_charts.mjs'
       - 'scripts/refresh_station_release.sh'
-      - 'scripts/test_station_pollen.py'
-      - 'scripts/point_history.py'
-      - 'scripts/test_point_history.py'
-      - 'scripts/test_silam_encoding.py'
-      - 'scripts/benchmark_silam_encoding.py'
-      - 'scripts/benchmark_silam_decode.mjs'
-      - 'scripts/export_silam.py'
-      - 'scripts/hourly_weather.py'
-      - 'scripts/test_hourly_weather.py'
-      - 'scripts/test_weather.mjs'
+      - 'scripts/fetch_onset_history.py'
   workflow_dispatch:
     inputs:
       station_year:
@@ -41,6 +39,7 @@ permissions:
 concurrency:
   group: static-silam-pages
   cancel-in-progress: false
+  queue: max
 jobs:
   stations:
     if: github.ref == 'refs/heads/main'
@@ -117,7 +116,7 @@ jobs:
           retention-days: 1
   build:
     needs: stations
-    if: ${{ !cancelled() }}
+    if: github.ref == 'refs/heads/main' && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:
@@ -129,6 +128,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install netCDF4 numpy scipy
+      - run: python scripts/test_pages_publish.py
       - run: python scripts/test_point_history.py
       - run: python scripts/test_silam_encoding.py
       - run: python scripts/test_station_forecasts.py StationForecastTest.test_silam_phenology_stencil
@@ -227,6 +227,26 @@ jobs:
             fi
             mv _stations _site/stations
           fi
+      - name: Overlay current main frontend and stamp data provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --unshallow origin main
+          main_sha=$(git rev-parse FETCH_HEAD)
+          python scripts/pages_publish.py assert-current-data "$GITHUB_WORKSPACE" \
+            "$GITHUB_SHA" "$main_sha"
+          frontend_sha=$(python scripts/pages_publish.py compatible-frontend "$GITHUB_WORKSPACE" \
+            "$GITHUB_SHA" "$main_sha")
+          frontend_source="$RUNNER_TEMP/latest-main"
+          mkdir -p "$frontend_source"
+          git archive "$frontend_sha" | tar -xf - -C "$frontend_source"
+          python "$frontend_source/scripts/pages_publish.py" stamp-full _site \
+            --run-id "$GITHUB_RUN_ID" --data-sha "$GITHUB_SHA" \
+            --frontend-sha "$frontend_sha" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            | tee "$RUNNER_TEMP/pages-provenance-summary.json"
+          cat "$RUNNER_TEMP/pages-provenance-summary.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Check final website size
         run: du -sb _site && test "$(du -sb _site | cut -f1)" -lt 950000000
       - uses: actions/upload-pages-artifact@v3
