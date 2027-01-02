@@ -16,7 +16,7 @@ const m={region:'regional',nx:2,ny:1,tile_size:32,generated:'x'};
 const get=await context.dailyTile(m,'BIRCH_m22','0_0','2027-01-02');
 assert.equal(get(0,0),0); // exact zero is data
 assert.equal(get(1,0),2);
-assert.equal(get(0,1),10);
+assert.equal(get(1,1),10);
 assert.equal(get(0,2),null); // NaN means missing
 assert.equal(get(1,2),14);
 const dates=context.dailyMapDays(
