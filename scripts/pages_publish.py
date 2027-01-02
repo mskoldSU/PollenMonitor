@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -17,6 +17,7 @@ FRONTEND_FILES = (
     "birch-viewer.js",
     "weather.js",
     "history.js",
+    "point-series.js",
     "stations.js",
     "station-charts.js",
     "station-forecast-charts.js",
@@ -33,9 +34,11 @@ FULL_WORKFLOWS = {
 }
 FULL_SCRIPTS = {
     "scripts/pages_publish.py",
+    "scripts/pages_size_report.py",
     "scripts/build_source_mask.py",
     "scripts/backfill_temperature.py",
     "scripts/export_silam.py",
+    "scripts/daily_silam.py",
     "scripts/export_birch.py",
     "scripts/point_history.py",
     "scripts/hourly_weather.py",
@@ -56,6 +59,7 @@ NON_PUBLISH_PATHS = {
     ".github/workflows/predict-birch.yml",
     ".github/workflows/probe-backfill.yml",
     ".github/workflows/test-static-viewer.yml",
+    ".github/workflows/test-daily-silam-maps.yml",
 }
 MAX_PAGES_BYTES = 950_000_000
 PROVENANCE_NAME = "pages-provenance.json"
@@ -247,44 +251,66 @@ def validate_site(root: Path, expected_run=None, expected_sha=None):
         manifest = load_json(manifest_path, f"{region} forecast manifest")
         if not isinstance(manifest, dict):
             raise SnapshotError(f"Invalid {region} forecast manifest shape")
-        if manifest.get("region") != region or manifest.get("format") != "silam-f32-gzip-v2":
-            raise SnapshotError(f"Unexpected {region} forecast format or region")
+        if manifest.get("region") != region or manifest.get("format") != "silam-daily-f32-gzip-v1":
+            raise SnapshotError(f"Unexpected {region} daily forecast format or region")
+        if not isinstance(manifest.get("source"), str) or not manifest["source"] or not manifest.get("model_run_utc"):
+            raise SnapshotError(f"Daily forecast provenance is missing from {manifest_path}")
+        try:
+            model_run = datetime.fromisoformat(manifest["model_run_utc"].replace("Z", "+00:00"))
+        except (TypeError, ValueError) as error:
+            raise SnapshotError(f"Invalid model run timestamp in {manifest_path}") from error
+        if model_run.hour != 0:
+            raise SnapshotError(f"Daily forecast run is not 00 UTC in {manifest_path}")
         nx, ny = manifest.get("nx"), manifest.get("ny")
-        tile, block, times = manifest.get("tile_size"), manifest.get("block_hours"), manifest.get("times")
-        if not all(isinstance(value, int) and value > 0 for value in (nx, ny, tile, block)):
+        tile, days = manifest.get("tile_size"), manifest.get("days")
+        if not all(isinstance(value, int) and value > 0 for value in (nx, ny, tile)):
             raise SnapshotError(f"Invalid dimensions or tile layout in {manifest_path}")
-        if not isinstance(times, list) or not times:
-            raise SnapshotError(f"Missing forecast times in {manifest_path}")
+        horizon = 2 if region == "regional" else 5
+        if not isinstance(days, list) or len(days) != horizon:
+            raise SnapshotError(f"{region} must contain exactly {horizon} complete daily maps")
+        try:
+            dates = [datetime.strptime(day["date"], "%Y-%m-%d").date() for day in days]
+        except (KeyError, TypeError, ValueError) as error:
+            raise SnapshotError(f"Invalid daily dates in {manifest_path}") from error
+        if any(day != dates[0] + timedelta(days=i) for i, day in enumerate(dates)):
+            raise SnapshotError(f"Daily forecast dates are duplicated or non-contiguous in {manifest_path}")
+        if dates[0] != model_run.date() or any(day.get("model_run_utc") != manifest["model_run_utc"] for day in days):
+            raise SnapshotError(f"Daily forecast date does not match model-run provenance")
+        if any(day.get("forecast_hour_start") != 24 * i + 1 or
+               day.get("forecast_hour_end") != 24 * (i + 1)
+               for i, day in enumerate(days)):
+            raise SnapshotError(f"Daily forecast does not use complete +1 through +24 endpoints")
         taxons = manifest.get("taxa")
         if taxons != list(TAXA):
             raise SnapshotError(f"Unexpected taxa in {manifest_path}")
-        tiles_per_taxon = ((ny + tile - 1) // tile) * ((nx + tile - 1) // tile) * ((len(times) + block - 1) // block)
+        if manifest.get("variables") != ["cnc_mean", "heatsum_eod", "poll_left_eod"]:
+            raise SnapshotError(f"Unexpected daily variables in {manifest_path}")
+        aggregation = manifest.get("aggregation", {})
+        if not all(aggregation.get(name) for name in manifest["variables"]) or not aggregation.get("missing_values"):
+            raise SnapshotError(f"Daily aggregation or missing-data convention is undocumented")
+        if any(not isinstance(manifest.get("units", {}).get(name), str) or not manifest["units"][name]
+               for name in manifest["variables"]):
+            raise SnapshotError(f"Daily map units are missing from {manifest_path}")
+        tiles_per_taxon = ((ny + tile - 1) // tile) * ((nx + tile - 1) // tile)
         tile_bytes = 0
-        for taxon in TAXA:
-            folder = root / "forecast" / region / taxon
-            files = list(folder.glob("*.bin.gz")) if folder.is_dir() else []
-            count = len(files)
-            if count != tiles_per_taxon:
-                raise SnapshotError(f"{region}/{taxon} has {count} pollen tiles; expected {tiles_per_taxon}")
-            if any(path.stat().st_size == 0 for path in files):
-                raise SnapshotError(f"{region}/{taxon} contains an empty pollen tile")
-            tile_bytes += sum(path.stat().st_size for path in files)
-        if manifest.get("tile_count") != tiles_per_taxon * len(TAXA) or manifest.get("compressed_bytes") != tile_bytes:
+        for day in days:
+            day_bytes = 0
+            for taxon in TAXA:
+                folder = root / "forecast" / region / "days" / day["date"] / taxon
+                files = list(folder.glob("*.bin.gz")) if folder.is_dir() else []
+                if len(files) != tiles_per_taxon or any(path.stat().st_size == 0 for path in files):
+                    raise SnapshotError(f"{region}/{day['date']}/{taxon} has invalid daily map tiles")
+                day_bytes += sum(path.stat().st_size for path in files)
+            if day.get("tile_count") != tiles_per_taxon * len(TAXA) or day.get("compressed_bytes") != day_bytes:
+                raise SnapshotError(f"Daily tile count or size does not match {manifest_path}")
+            tile_bytes += day_bytes
+        if manifest.get("tile_count") != tiles_per_taxon * len(TAXA) * horizon or manifest.get("compressed_bytes") != tile_bytes:
             raise SnapshotError(f"Pollen tile count does not match {manifest_path}")
-
-        weather = manifest.get("weather")
-        if not isinstance(weather, dict) or weather.get("format") != "i16le-gzip-v1":
-            raise SnapshotError(f"Missing or unsupported hourly weather tiles in {manifest_path}")
-        weather_path = weather.get("path", "")
-        if not isinstance(weather_path, str) or not weather_path.startswith("weather/") or ".." in Path(weather_path).parts:
-            raise SnapshotError(f"Unsafe hourly weather path in {manifest_path}")
-        weather_folder = root / "forecast" / region / weather_path
-        weather_tile_count = ((ny + 15) // 16) * ((nx + 15) // 16)
-        weather_files = list(weather_folder.glob("*.bin.gz")) if weather_folder.is_dir() else []
-        if len(weather_files) != weather_tile_count or any(path.stat().st_size == 0 for path in weather_files):
-            raise SnapshotError(f"Missing or empty hourly weather tiles for {region}")
-        if sum(path.stat().st_size for path in weather_files) != weather.get("compressed_bytes"):
-            raise SnapshotError(f"Hourly weather tile sizes do not match {manifest_path}")
+        region_root = root / "forecast" / region
+        unexpected = [path for path in region_root.rglob("*.bin.gz")
+                      if "days" not in path.relative_to(region_root).parts]
+        if unexpected or (region_root / "weather").exists():
+            raise SnapshotError(f"Unexpected hourly full-grid tiles remain under {region_root}")
 
     for species in ("birch", "hazel"):
         path = root / "forecast" / species / "manifest.json"
@@ -298,16 +324,29 @@ def validate_site(root: Path, expected_run=None, expected_sha=None):
     for region in ("regional", "europe"):
         if not isinstance(history[region], dict) or not isinstance(history[region].get("days"), dict):
             raise SnapshotError(f"Invalid {region} history dates")
+        current_dates = [datetime.strptime(day["date"], "%Y-%m-%d").date()
+                         for day in load_json(root / "forecast" / region / "manifest.json",
+                                              f"{region} forecast manifest")["days"]]
+        first_current = min(current_dates)
+        if len(history[region]["days"]) > 7:
+            raise SnapshotError(f"{region} daily map history exceeds seven prior calendar dates")
         for day in history[region]["days"]:
             try:
-                datetime.strptime(day, "%Y-%m-%d")
+                historical_date = datetime.strptime(day, "%Y-%m-%d").date()
             except ValueError as error:
                 raise SnapshotError(f"Invalid history date {day!r}") from error
+            age = (first_current - historical_date).days
+            if not 1 <= age <= 7:
+                raise SnapshotError(f"{region} history date {day} overlaps forecast or is older than seven days")
             day_layers = history[region]["days"][day]
             if not isinstance(day_layers, dict):
                 raise SnapshotError(f"Invalid {region} {day} history metadata")
+            if not isinstance(day_layers.get("model_run_utc"), str) or not day_layers.get("source"):
+                raise SnapshotError(f"Missing model-run provenance for {region} history {day}")
             for kind, details in day_layers.items():
-                if kind not in ("pollen", "weather", "onset"):
+                if kind in ("model_run_utc", "source", "ranges"):
+                    continue
+                if kind not in ("pollen", "onset"):
                     raise SnapshotError(f"Unknown {region} {day} history layer {kind!r}")
                 if not isinstance(details, dict) or not isinstance(details.get("size"), int) or details["size"] < 0:
                     raise SnapshotError(f"Invalid {region} {day} {kind} history metadata")
