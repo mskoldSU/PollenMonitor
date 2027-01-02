@@ -12,34 +12,36 @@ async function probe(source,region,name,vars,extra){
  const base=source==='proxy'?proxy:'https://thredds.silam.fmi.fi/thredds/ncss/grid/'+
   models[region]+'/'+models[region]+'_best.ncd';
  const url=new URL(base);
- for(const [key,value] of Object.entries({...((source==='proxy')?{region}:{}),...point,var:vars.join(','),...extra}))
+ for(const [key,value] of Object.entries({var:vars.join(','),...point,time:'all',timeStride:'1',accept:'csv',...extra,
+    ...((source==='proxy')?{region}:{})}))
   url.searchParams.set(key,value);
+ const details={source,region,query:name,request_url:url.href};
  const start=performance.now();
  const response=await fetch(url,{signal:AbortSignal.timeout(60000),cache:'no-store'});
  const elapsed=Math.round(performance.now()-start);
  const run=response.headers.get('X-SILAM-Run'),reportedRegion=response.headers.get('X-SILAM-Region');
- if(!response.ok)return {source,region,query:name,status:response.status,run,reported_region:reportedRegion,
+ if(!response.ok)return {...details,status:response.status,run,reported_region:reportedRegion,
   elapsed_ms:elapsed,error_body:(await response.text()).slice(0,240)};
  const lines=(await response.text()).trim().split(/\r?\n/);
- if(lines.length<2)return {source,region,query:name,status:response.status,run,reported_region:reportedRegion,
+ if(lines.length<2)return {...details,status:response.status,run,reported_region:reportedRegion,
   elapsed_ms:elapsed,error:'empty CSV response'};
  const header=lines[0].replace(/^\uFEFF/,'').split(',').map(value=>value.replaceAll('"',''));
  const timeIndex=header.findIndex(value=>/^time(?:\[|$)/i.test(value));
- if(timeIndex<0)return {source,region,query:name,status:response.status,run,reported_region:reportedRegion,
+ if(timeIndex<0)return {...details,status:response.status,run,reported_region:reportedRegion,
   elapsed_ms:elapsed,error:'no time column',header};
  const values=vars.map(variable=>{
   const index=header.findIndex(value=>value.startsWith(variable+'[')||value===variable);
   if(index<0)return {variable,error:'missing column'};
   return {variable,unit:header[index].match(/\[unit=([^\]]+)\]/)?.[1]||null};
  });
- if(values.some(value=>value.error))return {source,region,query:name,status:response.status,run,
+ if(values.some(value=>value.error))return {...details,status:response.status,run,
   reported_region:reportedRegion,elapsed_ms:elapsed,error:'missing requested CSV column',header,units:values};
  const times=lines.slice(1).map(line=>Date.parse(line.split(',')[timeIndex]?.replaceAll('"','')))
   .filter(Number.isFinite);
- if(!times.length)return {source,region,query:name,status:response.status,run,reported_region:reportedRegion,
+ if(!times.length)return {...details,status:response.status,run,reported_region:reportedRegion,
   elapsed_ms:elapsed,error:'no parseable timestamps',header,units:values};
  const unique=[...new Set(times)].sort((a,b)=>a-b);
- return {source,region,query:name,status:response.status,run,reported_region:reportedRegion,elapsed_ms:elapsed,
+ return {...details,status:response.status,run,reported_region:reportedRegion,elapsed_ms:elapsed,
   rows:times.length,unique_timestamps:unique.length,
   first_utc:new Date(unique[0]).toISOString(),last_utc:new Date(unique.at(-1)).toISOString(),
   units:values,duplicate_timestamps:times.length!==unique.length,missing_units:values.some(value=>!value.unit)};
