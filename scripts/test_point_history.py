@@ -130,7 +130,7 @@ class PointHistoryTests(unittest.TestCase):
         base = sum(path.stat().st_size for path in self.site.rglob("*") if path.is_file())
         reserved = sum(path.stat().st_size for path in reserve.rglob("*") if path.is_file())
         original_limit = history.LIMIT
-        history.LIMIT = base + reserved + 5200
+        history.LIMIT = base + reserved + 2000
         try:
             history.build(self.site, [old], reserve=reserve)
         finally:
@@ -140,7 +140,7 @@ class PointHistoryTests(unittest.TestCase):
         self.assertTrue(station.is_file())
         total = (sum(path.stat().st_size for path in self.site.rglob("*") if path.is_file())+
                  sum(path.stat().st_size for path in reserve.rglob("*") if path.is_file()))
-        self.assertLessEqual(total, base + reserved + 5200)
+        self.assertLessEqual(total, base + reserved + 2000)
         self.assertEqual(len(index["regional"]["days"]), history.HISTORY_DAYS)
         self.assertTrue(all("onset" in layers for layers in index["regional"]["days"].values()))
         self.assertTrue(any("pollen" not in layers for layers in index["regional"]["days"].values()))
