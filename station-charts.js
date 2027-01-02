@@ -95,7 +95,7 @@ const StationCharts = (() => {
   });
 
   function pollenTicks(top) {
-    const ticks = [0, 10, 100, 1000, 10000].filter(value => Math.sqrt(value) <= top);
+    const ticks = [0, 10, 100, 1000, 10000, 15000].filter(value => Math.sqrt(value) <= top);
     return {tickmode: 'array', tickvals: ticks.map(Math.sqrt), ticktext: ticks.map(String)};
   }
 
@@ -117,7 +117,7 @@ const StationCharts = (() => {
       y0: 0, y1: 1, fillcolor: '#f1f2f3', line: {width: 0}, layer: 'below',
     });
     shapes.push(nowLine(now));
-    const top = Math.sqrt(Math.max(12, ...values)) * 1.05;
+    const top = Math.min(Math.sqrt(15000), Math.sqrt(Math.max(12, ...values)) * 1.05);
     return {
       traces: [{
         type: 'bar', x, y: values.map(value => value === null ? null : Math.sqrt(value)),

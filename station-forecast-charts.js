@@ -100,7 +100,7 @@ const StationForecastCharts = (() => {
     if (visible) {
       plot.layout.yaxis.title = 'Concentration (grains/m³)';
       if (Math.sqrt(maximum) >= plot.layout.yaxis.range[1]) {
-        const range = Math.sqrt(maximum) * 1.05;
+        const range = Math.min(Math.sqrt(15000), Math.sqrt(maximum) * 1.05);
         const ticks = StationCharts.pollenTicks(range);
         Object.assign(plot.layout.yaxis, ticks, {range: [0,range]});
       }

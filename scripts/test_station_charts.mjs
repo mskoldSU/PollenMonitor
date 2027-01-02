@@ -147,3 +147,15 @@ const prior = models.onsetPlot(days,[{year:2026,series:{
 }}],now,false,'birch');
 assert.equal(prior.available,1);
 assert.ok(prior.traces.every(t=>t.name.startsWith('Birch')));
+
+// Concentration axes are capped without truncating observations or model values.
+const capped = chart.pollenPlot(days, [20000,0,null,null,null,null], birch, {}, now);
+assert.equal(capped.layout.yaxis.range[1], Math.sqrt(15000));
+assert.ok(capped.layout.yaxis.ticktext.includes('15000'));
+assert.equal(capped.traces[0].y[0], Math.sqrt(20000));
+assert.equal(capped.traces[0].customdata[0][1], 20000);
+const cappedOverlay = chart.pollenPlot(days, values, grass, {}, now);
+const extreme = [{year:2027, vintages:[stamp], series:{t:{regional:[[0,40000,0]]}}}];
+assert.equal(models.addPollen(cappedOverlay,days,extreme,dateKey,now,{silam:true,cams:true,overlap:true,daily:false}),1);
+assert.equal(cappedOverlay.layout.yaxis.range[1],Math.sqrt(15000));
+assert.ok(cappedOverlay.traces.some(trace=>trace.y.includes(200)));

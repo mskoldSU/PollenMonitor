@@ -9,8 +9,8 @@
 <script src="./birch-viewer.js?v=6"></script>
 <script src="./weather.js?v=6"></script>
 <script src="./history.js?v=3"></script>
-<script src="./station-charts.js?v=4"></script>
-<script src="./station-forecast-charts.js?v=2"></script>
+<script src="./station-charts.js?v=5"></script>
+<script src="./station-forecast-charts.js?v=3"></script>
 <script src="./stations.js?v=5"></script>
 <style>
 *{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;color:#23343b;background:#f7f9fa;margin:0}main{max-width:1450px;margin:auto;padding:20px}h1{font-size:24px;margin:0 0 4px}p{margin:5px 0 12px}.muted{color:#53666e;font-size:13px}.layout{display:grid;grid-template-columns:minmax(290px,2fr) minmax(0,3fr);gap:16px;margin-top:18px}.panel{background:white;border:1px solid #dce4e7;border-radius:8px;padding:14px;min-width:0}.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}select,button{font:inherit;padding:5px 10px;border:1px solid #aebdc3;border-radius:5px;background:white;color:inherit}button{cursor:pointer}.city-label{font-size:11px;color:#344a43;text-shadow:0 0 3px white,0 0 3px white;white-space:nowrap;pointer-events:none}#map{height:570px;background:#dcebf1;border-radius:5px}#chart{height:570px;width:100%}#status{min-height:44px;font-size:13px;overflow-wrap:anywhere}.error{color:#9d3424}a{color:#185b82}details{font-size:13px;margin-top:10px}details label{display:block;margin:8px 0}input[type=file]{max-width:100%}footer{margin-top:16px;font-size:12px;color:#53666e}@media(max-width:800px){.layout{grid-template-columns:1fr}#map{height:350px}main{padding:10px}}
@@ -143,10 +143,11 @@ function parse(text,vars){const rows=csvRows(text);if(rows.length<2)throw Error(
 function merge(a,b){const times=[...a.keys()].sort((x,y)=>x-y);if(!times.length||a.size!==b.size||times.some(t=>!b.has(t)))throw Error('Time grids differ; refresh both requests.');return times.map(t=>[t,a.get(t)[0],...b.get(t)]);}
 function pointPollenAxis(values){
  const max=values.reduce((m,v)=>Number.isFinite(v)&&v>=0?Math.max(m,v):m,0);
- const upper=Math.max(10,max*1.05);
+ const upper=Math.min(15000,Math.max(10,max*1.05));
  const step=upper<=10?1:Math.pow(10,Math.floor(Math.log10(upper))-1);
  const ticks=[0,1,4,10,25,50,100].map(v=>v*step).filter(v=>v<=upper);
- return {range:[0,Math.sqrt(upper)],tickmode:'array',tickvals:ticks.map(Math.sqrt),ticktext:ticks.map(v=>v.toLocaleString('en-US',{maximumFractionDigits:2})),gridcolor:'#e4eaed'};
+ if(upper===15000&&!ticks.includes(15000))ticks.push(15000);
+ return {range:[0,Math.sqrt(upper)],fixedrange:true,tickmode:'array',tickvals:ticks.map(Math.sqrt),ticktext:ticks.map(v=>v.toLocaleString('en-US',{maximumFractionDigits:2})),gridcolor:'#e4eaed'};
 }
 function plot(rows,source,comparison=null,modelName=null){
  const titles=['Pollen concentration (grains/m³)','Heat sum (SILAM deg_time)','Pollen left in catkins (%)'];

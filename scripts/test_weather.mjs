@@ -132,3 +132,12 @@ assert.equal(plotted.traces.length,10);
 assert.equal(plotted.traces[0].y[0],5);
 assert.equal(plotted.traces[5].y[0],8);
 assert.equal(plotted.traces[5].line.dash,'dash');
+
+// The map point axis is bounded in concentration units, not transformed units.
+assert.equal(pollen.pointPollenAxis([0,1e-9]).range[1],Math.sqrt(10));
+assert.equal(pollen.pointPollenAxis([20000]).range[1],Math.sqrt(15000));
+assert.ok(pollen.pointPollenAxis([20000]).ticktext.includes('15,000'));
+pollen.plot([[h,20000,1,.5]],'test',[[h,40000,2,.4]],'Northern Europe');
+assert.equal(plotted.layout.yaxis.range[1],Math.sqrt(15000));
+assert.equal(plotted.traces[3].customdata[0],40000);
+assert.equal(plotted.traces[3].y[0],200);
