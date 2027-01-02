@@ -453,10 +453,6 @@ def main():
     current.add_argument("repo", type=Path)
     current.add_argument("data_sha")
     current.add_argument("main_sha")
-    current = sub.add_parser("assert-current-data")
-    current.add_argument("repo", type=Path)
-    current.add_argument("data_sha")
-    current.add_argument("main_sha")
     full = sub.add_parser("stamp-full")
     full.add_argument("site", type=Path)
     full.add_argument("--run-id", required=True)
@@ -482,9 +478,6 @@ def main():
             print(json.dumps(selected, indent=2))
         elif args.command == "compatible-frontend":
             print(compatible_frontend_revision(args.repo, args.data_sha, args.main_sha))
-        elif args.command == "assert-current-data":
-            assert_data_current(args.repo, args.data_sha, args.main_sha)
-            print(f"Full-data commit {args.data_sha} is current with main")
         elif args.command == "assert-current-data":
             assert_data_current(args.repo, args.data_sha, args.main_sha)
             print(f"Full-data commit {args.data_sha} is current with main")
