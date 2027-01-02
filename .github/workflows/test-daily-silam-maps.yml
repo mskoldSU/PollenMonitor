@@ -14,6 +14,9 @@ on:
       - 'scripts/test_pages_size_report.py'
       - 'scripts/test_point_series.mjs'
       - 'scripts/test_weather.mjs'
+      - 'scripts/test_timeline.mjs'
+      - 'scripts/test_worker.mjs'
+      - 'cloudflare-worker.js'
       - 'birch-viewer.js'
       - 'history.js'
       - 'index.html'
@@ -42,4 +45,9 @@ jobs:
       - run: node scripts/test_daily_map.mjs
       - run: node scripts/test_point_series.mjs
       - run: node scripts/test_weather.mjs
+      - run: node scripts/test_timeline.mjs
+      - run: node scripts/test_worker.mjs
+      - name: Probe live SILAM proxy and direct NCSS
+        run: node scripts/probe_live_silam.mjs
+        continue-on-error: true
       - run: node scripts/test_station_charts.mjs
