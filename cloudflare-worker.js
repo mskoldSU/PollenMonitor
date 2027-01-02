@@ -32,17 +32,14 @@ export default {
     upstream.searchParams.set("timeStride","1");
     upstream.searchParams.set("accept","csv");
     try {
-      // Best Time Series includes earlier runs without per-row provenance.
-      // Resolve the newest physical file for forecast-only weather queries.
-      if(weather){
-        const catalog=await fetch(upstream.origin+"/thredds/catalog/"+model+"/files/catalog.xml");
-        if(!catalog.ok)return error("Forecast catalog unavailable",502);
-        const pattern=new RegExp("SILAM-POLLEN-"+region+"_v6_1_[0-9]{10}[.]nc4","g");
-        const file=(await catalog.text()).match(pattern)?.sort().at(-1);
-        if(!file)return error("Missing weather run",502);
-        cors["X-SILAM-Run"]=file.slice(-14,-4);
-        upstream.pathname="/thredds/ncss/grid/"+model+"/files/"+file;
-      }
+      // Best Time Series may contain rows from several runs and does not provide
+      // per-row provenance. Expose the newest catalog run separately.
+      const catalog=await fetch(upstream.origin+"/thredds/catalog/"+model+"/files/catalog.xml");
+      if(!catalog.ok)return error("Forecast catalog unavailable",502);
+      const pattern=new RegExp("SILAM-POLLEN-"+region+"_v6_1_[0-9]{10}[.]nc4","g");
+      const file=(await catalog.text()).match(pattern)?.sort().at(-1);
+      if(!file)return error("Missing forecast run",502);
+      cors["X-SILAM-Run"]=file.slice(-14,-4);
       let target=upstream;
       for(let hop=0;hop<=5;hop++){
         const r=await fetch(target,{redirect:"manual"});
