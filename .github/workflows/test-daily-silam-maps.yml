@@ -1,0 +1,45 @@
+name: Test daily SILAM map and live point schema
+on:
+  pull_request:
+    paths:
+      - 'scripts/daily_silam.py'
+      - 'scripts/export_silam.py'
+      - 'scripts/point_history.py'
+      - 'scripts/pages_publish.py'
+      - 'scripts/pages_size_report.py'
+      - 'scripts/test_daily_silam.py'
+      - 'scripts/test_daily_map.mjs'
+      - 'scripts/test_point_history.py'
+      - 'scripts/test_pages_publish.py'
+      - 'scripts/test_pages_size_report.py'
+      - 'scripts/test_point_series.mjs'
+      - 'scripts/test_weather.mjs'
+      - 'birch-viewer.js'
+      - 'history.js'
+      - 'index.html'
+      - 'point-series.js'
+      - 'weather.js'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install netCDF4 numpy scipy
+      - run: python scripts/test_daily_silam.py
+      - run: python scripts/test_point_history.py
+      - run: python scripts/test_pages_publish.py
+      - run: python scripts/test_pages_size_report.py
+      - run: node scripts/test_daily_map.mjs
+      - run: node scripts/test_point_series.mjs
+      - run: node scripts/test_weather.mjs
+      - run: node scripts/test_station_charts.mjs

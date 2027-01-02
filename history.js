@@ -12,32 +12,58 @@ async function archiveIndex(){
  });
 }
 
-// Daily tiles contain the first 24 forecast hours, or one daily onset value.
-// Fetch a single spatial tile per date. Missing dates are never extrapolated.
+async function mapHistoryDays(region,kind='pollen'){
+ const index=await archiveIndex();
+ return Object.entries(index[region]?.days||{}).filter(([,meta])=>meta?.[kind])
+  .map(([date,meta])=>({date,history:true,model_run_utc:meta.model_run_utc,ranges:meta.ranges})).sort((a,b)=>a.date.localeCompare(b.date));
+}
+
+async function historicalOnsetTile(region,day,taxon,tile,grid){
+ const [ty,tx]=tile.split('_').map(Number),side=32;
+ const width=Math.min(side,grid.nx-tx*side),height=Math.min(side,grid.ny-ty*side);
+ const area=width*height,index=taxon==='birch'?0:taxon==='hazel'?1:-1;
+ if(index<0)throw Error('Historical M7 map unavailable for this taxon');
+ const data=await binaryGrid('./history/'+region+'/'+day+'/onset/'+tile+'.gz',2*area*4);
+ return k=>{
+  const local=(Math.floor(k/grid.nx)%side)*width+(k%grid.nx)%side;
+  const number=data.getFloat32((index*area+local)*4,true);
+  return Number.isFinite(number)?number:null;
+ };
+}
+
+async function historicalPollenTile(region,day,taxon,tile,grid){
+ const [ty,tx]=tile.split('_').map(Number),side=32;
+ const width=Math.min(side,grid.nx-tx*side),height=Math.min(side,grid.ny-ty*side);
+ const area=width*height,index=['ALDER_m22','BIRCH_m22','HAZEL_m23'].indexOf(taxon);
+ if(index<0)throw Error('Unknown pollen taxon');
+ const data=await binaryGrid('./history/'+region+'/'+day+'/pollen/'+tile+'.gz',9*area*4);
+ return k=>{
+  const local=(Math.floor(k/grid.nx)%side)*width+(k%grid.nx)%side;
+  return value=>{
+   const number=data.getFloat32((3*index+value)*area*4+local*4,true);
+   return Number.isFinite(number)?number:null;
+  };
+ };
+}
+
+// Onset history remains a daily M7 output. SILAM pollen history is map-only.
 async function archiveDay(key,day,kind,grid,k,taxon){
+ if(kind!=='onset')throw Error('Hourly SILAM history is no longer published');
  const side=32,x=k%grid.nx,y=Math.floor(k/grid.nx);
  const i=Math.floor(x/side),j=Math.floor(y/side);
  const width=Math.min(side,grid.nx-i*side),height=Math.min(side,grid.ny-j*side);
  const area=width*height,offset=y%side*width+x%side;
- const planes={weather:96,pollen:216,onset:2}[kind],bytes=kind==='weather'?2:4;
+ const planes=2,bytes=4;
  const url='./history/'+key+'/'+day+'/'+kind+'/'+j+'_'+i+'.gz';
  const data=await binaryGrid(url,planes*area*bytes,{signal:AbortSignal.timeout(15000)});
  function value(plane){
   const pos=(plane*area+offset)*bytes;
-  if(kind==='weather'){
-   const raw=data.getInt16(pos,true);
-   return raw===-32768?null:raw*[.1,.1,.01,.1][Math.floor(plane/24)];
-  }
   const n=data.getFloat32(pos,true);
   return Number.isFinite(n)?n:null;
  }
  const time=Date.parse(day);
  if(kind==='onset')return [[time,value(taxon==='birch'?0:1)]];
- const pollen=['ALDER_m22','BIRCH_m22','HAZEL_m23'].indexOf(taxon);
- return Array.from({length:24},(_,h)=>{
-  const fields=kind==='weather'?[0,1,2,3]:[3*pollen,3*pollen+1,3*pollen+2];
-  return [time+(h+1)*hourMs,...fields.map(f=>value(f*24+h))];
- });
+ return [[time,value(taxon==='birch'?0:1)]];
 }
 
 function combineHistory(rows,past,start,step){
@@ -55,7 +81,7 @@ function combineHistory(rows,past,start,step){
 }
 
 async function withHistory(rows,kind,key,p,taxon){
- const start=historyStart(),step=kind==='onset'?utcDay:hourMs;
+ const start=historyStart(),step=utcDay;
  const previous=[];
  if(rows[0][0]>start+step){
   try{
@@ -63,7 +89,7 @@ async function withHistory(rows,kind,key,p,taxon){
    const k=cell(grid,...rotatedPoint(grid,p));
    if(k<0)throw Error('Outside historical grid');
    const dates=Object.keys(days).filter(day=>days[day][kind]&&Date.parse(day)>=start&&
-    Date.parse(day)+(kind==='onset'?0:hourMs)<rows[0][0]).sort();
+    Date.parse(day)<rows[0][0]).sort();
    const blocks=await Promise.all(dates.map(day=>archiveDay(key,day,kind,grid,k,taxon).catch(()=>[])));
    previous.push(...blocks.flat());
   }catch{ /* Current forecast remains usable if the optional archive is unavailable. */ }

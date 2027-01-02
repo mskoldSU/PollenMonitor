@@ -1,7 +1,6 @@
 'use strict';
 const weatherVars=['temp_2m','relat_humid_2m','prec_rate','windspeed_10m'];
 const hourMs=3600000;
-const fadeHours=12;
 
 function weatherValues([t,rh,precip,wind]){
  const vpd=t===null||rh===null?null:0.6108*Math.exp(17.27*t/(t+237.3))*(1-rh/100);
@@ -9,26 +8,17 @@ function weatherValues([t,rh,precip,wind]){
 }
 
 function weatherSeries(times,values,run){
- if(!times.length||times.some((t,i)=>t!==run+(i+1)*hourMs))
-  throw Error('Inconsistent forecast timestamps');
- return {times,values,run};
-}
-
-async function weatherCell(m,k){
- const w=m.weather;
- if(w?.format!=='i16le-gzip-v1'||w.fields.map(f=>f.name).join()!==weatherVars.join())
-  throw Error('Hourly weather missing from snapshot');
- const size=w.tile_size,x=k%m.nx,y=Math.floor(k/m.nx);
- const i=Math.floor(x/size),j=Math.floor(y/size);
- const width=Math.min(size,m.nx-i*size),height=Math.min(size,m.ny-j*size);
- const n=m.times.length,area=width*height,offset=y%size*width+x%size;
- const url='./forecast/'+m.region+'/'+w.path+'/'+j+'_'+i+'.bin.gz';
- const data=await binaryGrid(url,area*n*8);
- const values=m.times.map((_,h)=>w.fields.map(({scale,offset:b},v)=>{
-  const raw=data.getInt16(2*((v*n+h)*area+offset),true);
-  return raw===w.missing?null:raw*scale+b;
- }));
- return weatherSeries(m.times.map(Date.parse),values,Date.parse(w.run));
+ if(!times.length||times.length!==values.length||times.some((t,i)=>
+    !Number.isFinite(t)||t%hourMs!==0||(i>0&&t<=times[i-1])))
+  throw Error('Invalid hourly SILAM timestamps');
+ const expandedTimes=[],expandedValues=[];
+ for(let i=0;i<times.length;i++){
+  if(i)for(let missing=times[i-1]+hourMs;missing<times[i];missing+=hourMs){
+   expandedTimes.push(missing);expandedValues.push([null,null,null,null]);
+  }
+  expandedTimes.push(times[i]);expandedValues.push(values[i]);
+ }
+ return {times:expandedTimes,values:expandedValues,run};
 }
 
 function geographicCell(m,k){
@@ -51,51 +41,9 @@ function neighbors(m,p){
  return result;
 }
 
-async function extendWeather(base,m,p,load){
- const cells=neighbors(m,p);
- const grids=await Promise.all(cells.map(c=>load(c.k)));
- const {run,times}=grids[0],last=base.times.at(-1);
- if(grids.some(g=>g.run!==run||g.times.length!==times.length))
-  throw Error('European run changed during retrieval');
- const start=times.findIndex(t=>t>last);
- if(start<0||times[start]!==last+hourMs)throw Error('No contiguous European extension');
- function interpolate(h){
-  return weatherVars.map((_,v)=>{
-   let sum=0;
-   for(let i=0;i<cells.length;i++){
-    const value=grids[i].values[h][v];
-    if(!Number.isFinite(value))return null;
-    sum+=value*cells[i].weight;
-   }
-   return sum;
-  });
- }
- // Compare the two models at the same final regional hour, after interpolation.
- // Without a valid pair, keep the European field unadjusted. Never fill gaps.
- const anchor=start>0&&times[start-1]===last?interpolate(start-1):[];
- const offsets=base.values.at(-1).map((value,v)=>
-  v!==2&&Number.isFinite(value)&&Number.isFinite(anchor[v])?value-anchor[v]:null);
- const extension=times.slice(start);
- const raw=extension.map((_,i)=>interpolate(start+i));
- const extra=raw.map((row,i)=>{
-  const weight=1-(extension[i]-last)/(fadeHours*hourMs);
-  if(weight<=0)return row;
-  return row.map((value,v)=>{
-   if(value===null||offsets[v]===null)return value;
-   const adjusted=value+weight*offsets[v];
-   if(v===1)return Math.max(0,Math.min(100,adjusted));
-   if(v===3)return Math.max(0,adjusted);
-   return adjusted;
-  });
- });
- return {...base,times:base.times.concat(extension),values:base.values.concat(extra),
-         rawValues:base.values.concat(raw),offsets,
-         transition:times[start],europeRun:run};
-}
-
-function liveWeather(key,p,pollenEnd){
+function liveWeather(key,p){
  const url=query(weatherVars,undefined,p,key);
- return cached(url+"#"+pollenEnd,async()=>{
+ return cached(url,async()=>{
   const {text,run}=await read(url,AbortSignal.timeout(45000),true);
   if(!/^[0-9]{10}$/.test(run))throw Error('Missing live run identifier');
   const columns=csvRows(text)[0];
@@ -114,26 +62,11 @@ function liveWeather(key,p,pollenEnd){
  });
 }
 
-async function extensionGrid(p,snapshot){
- const regional=snapshot?.m??{...await loadSnapshot('regional'),projection:{pole:26.7,centralLon:15}};
- const k=snapshot?.k??cell(regional,...rotatedPoint(regional,p));
- if(k<0)throw Error('Outside regional grid');
- const europe=await (snapshot?manifest('europe'):loadSnapshot('europe'));
- return {europe,center:geographicCell(regional,k)};
-}
-
-async function pointWeather(key,p,snapshot,pollenEnd){
- const base=snapshot?await weatherCell(snapshot.m,snapshot.k):await liveWeather(key,p,pollenEnd);
- if(!snapshot&&base.times.at(-1)!==pollenEnd)
-  throw Error('Live pollen and weather horizons differ. Refresh to retry.');
+async function pointWeather(key,p){
+ const base=await liveWeather(key,p);
  if(key==='europe')return base;
  try{
-  let comparison;
-  if(snapshot){
-   const m=await manifest('europe'),k=cell(m,...rotatedPoint(m,p));
-   if(k<0)throw Error('Point outside European grid');
-   comparison=await weatherCell(m,k);
-  }else comparison=await liveWeather('europe',p,pollenEnd);
+  const comparison=await liveWeather('europe',p);
   return {...base,comparison};
  }catch(e){return {...base,warning:'Europe unavailable · '+e.message};}
 }
@@ -143,20 +76,15 @@ function clearWeather(){
  $('weatherInfo').textContent='';
 }
 
-async function showWeather(id,key,p,snapshot,pollenEnd){
+async function showWeather(id,key,p){
  $('weatherInfo').textContent='Loading forecast…';
  try{
-  const series=await pointWeather(key,p,snapshot,pollenEnd);
-  if(id!==generation)return;
-  async function addHistory(s,regionKey){
-   const rows=await withHistory(s.times.map((t,i)=>[t,...s.values[i]]),'weather',regionKey,p);
-   return {...s,times:rows.map(row=>row[0]),values:rows.map(row=>row.slice(1))};
-  }
-  const [base,comparison]=await Promise.all([addHistory(series,key),series.comparison?addHistory(series.comparison,'europe'):null]);
+  const series=await pointWeather(key,p);
   if(id!==generation)return;
   const stamp=t=>new Date(t).toISOString().slice(0,16).replace('T',' ')+' UTC';
-  let label=(snapshot?'Snapshot':'Live')+' · '+models[key].name+' run '+stamp(base.run);
-  if(base.times[0]<base.run)label+=' · Archived forecasts from '+stamp(base.times[0]);
+  const base=series,comparison=series.comparison;
+  let label='Live SILAM Best Time Series · '+models[key].name+' · latest catalog run '+stamp(base.run);
+  label+=' · available '+stamp(base.times[0])+' to '+stamp(base.times.at(-1));
   if(comparison)label+=' · Europe run '+stamp(comparison.run)+' · Solid: Northern Europe; dashed: Europe';
   if(series.warning)label+=' · '+series.warning;
   $('weatherInfo').textContent=label;

@@ -23,9 +23,10 @@ function manifest(key){
    if(m.species!==key||m.variable!=='cumprob'||!m.days?.length)throw Error('Invalid onset forecast');
   }else{
    const [pole,lon,nx,ny]=key==='regional'?[26.7,15,750,800]:[30,0,549,459];
-   if(m.format!=='silam-f32-gzip-v2'||m.region!==key||!m.times.length||!(m.block_hours>0)||
+      const expected=key==='regional'?2:5;
+      if(m.format!=='silam-daily-f32-gzip-v1'||m.region!==key||m.days?.length!==expected||
       m.nx!==nx||m.ny!==ny||Math.abs(m.projection.pole-pole)>1e-5||Math.abs(m.projection.centralLon-lon)>1e-5||
-      m.variables.join(',')!=='cnc_,heatsum_,poll_left_')throw Error('Invalid hourly snapshot');
+      m.variables.join(',')!=='cnc_mean,heatsum_eod,poll_left_eod')throw Error('Invalid daily snapshot');
   }
   return m;
  });
@@ -51,14 +52,20 @@ function tileKey(m,k){
  const t=m.tile_size;
  return Math.floor(k/m.nx/t)+'_'+Math.floor(k%m.nx/t);
 }
-async function hourlyTile(m,taxon,key,index){
+function dailyMapDays(forecast,history){
+ const first=forecast[0]?.date;
+ const current=new Set(forecast.map(day=>day.date));
+ const prior=history.map(day=>typeof day==='string'?{date:day,history:true}:day)
+  .filter(day=>day.date<first&&!current.has(day.date));
+ return [...prior,...forecast];
+}
+async function dailyTile(m,taxon,key,day){
  const [ty,tx]=key.split('_').map(Number),t=m.tile_size;
  const w=Math.min(t,m.nx-tx*t),h=Math.min(t,m.ny-ty*t);
- const start=index-index%m.block_hours,n=Math.min(m.block_hours,m.times.length-start);
- const url='./forecast/'+m.region+'/'+taxon+'/'+key+'_'+start+'.bin.gz?v='+encodeURIComponent(m.generated);
- const grid=await floats(url,3*n*w*h);
- return (k,i,v)=>{
-  const offset=(v*n+i-start)*w*h+Math.floor(k/m.nx)%t*w+(k%m.nx)%t;
+ const url='./forecast/'+m.region+'/days/'+day+'/'+taxon+'/'+key+'.bin.gz?v='+encodeURIComponent(m.generated);
+ const grid=await floats(url,3*w*h);
+ return (k,v)=>{
+  const offset=v*w*h+Math.floor(k/m.nx)%t*w+(k%m.nx)%t;
   const value=grid.getFloat32(offset*4,true);
   return Number.isFinite(value)?value:null;
  };
@@ -69,91 +76,11 @@ function rotatedPoint(m,p){
  return [Math.atan2(Math.cos(b)*Math.sin(a),cp*Math.sin(b)+sp*Math.cos(b)*Math.cos(a))/rad,
   Math.asin(Math.max(-1,Math.min(1,sp*Math.sin(b)-cp*Math.cos(b)*Math.cos(a))))/rad];
 }
-async function staticRows(key,taxon,p,signal){
- const m=await manifest(key);
- signal.throwIfAborted();
- const k=cell(m,...rotatedPoint(m,p));
- if(k<0)throw Error('Point outside snapshot grid');
- const rows=await pollenCell(m,taxon,k);
- signal.throwIfAborted();
- return {rows,m,k,source:'Daily SILAM run · published '+m.generated.slice(0,16).replace('T',' ')+' UTC'};
-}
-
-async function pollenCell(m,taxon,k,start=0){
- const size=m.block_hours,first=Math.floor(start/size);
- const blocks=await Promise.all(Array.from({length:Math.ceil(m.times.length/size)-first},
-  (_,i)=>hourlyTile(m,taxon,tileKey(m,k),(first+i)*size)));
- return m.times.slice(start).map((time,h)=>{
-  const i=h+start,get=blocks[Math.floor(i/size)-first];
-  return [Date.parse(time),...[0,1,2].map(v=>get(k,i,v))];
- });
-}
-
 async function livePollenCell(p,vars,signal){
  const concentration=query(vars.slice(0,1),12.5,p,'europe');
  const phenology=query(vars.slice(1),undefined,p,'europe');
  const [a,b]=await Promise.all([read(concentration,signal),read(phenology,signal)]);
  return merge(parse(a,vars.slice(0,1)),parse(b,vars.slice(1)));
-}
-
-function pollenFraction(value){
- return Number.isFinite(value)?Math.min(1,Math.max(0,value)):null;
-}
-
-// The regional state at the last shared hour is authoritative. Transfer European
-// heat increments and proportional depletion, never a concentration offset.
-function anchorPollen(last,anchor,row){
- const [time,concentration,heat,left]=row;
- const heatSum=[last[2],anchor[2],heat].every(Number.isFinite)
-  ?Math.max(0,last[2]+(heat-anchor[2])):null;
- const local=pollenFraction(last[3]),initial=pollenFraction(anchor[3]),current=pollenFraction(left);
- let remaining=null;
- if(local!==null&&initial!==null&&current!==null){
-  // When Europe has no stock, no depletion rate can be inferred.
-  remaining=initial===0?local:local*Math.min(1,current/initial);
- }
- return [time,concentration,heatSum,remaining];
-}
-
-function joinPollen(rows,cells,grids){
- const last=rows.at(-1),start=grids[0].findIndex(row=>row[0]===last[0]);
- if(start<0||start+1>=grids[0].length)throw Error('Missing European overlap or extension');
- const sample=h=>{
-  const time=last[0]+h*hourMs;
-  const values=grids.map(g=>g[start+h]);
-  if(values.some(row=>row?.[0]!==time))throw Error('European timestamps differ');
-  return [time,...[1,2,3].map(v=>{
-   let sum=0;
-   for(let i=0;i<values.length;i++){
-    const n=values[i][v];
-    if(!Number.isFinite(n))return null;
-    sum+=cells[i].weight*(v===3?pollenFraction(n):n);
-   }
-   return sum;
-  })];
- };
- if(grids.some(g=>g.length!==grids[0].length))throw Error('European horizons differ');
- const anchor=sample(0);
- const extra=grids[0].slice(start+1).map((_,i)=>anchorPollen(last,anchor,sample(i+1)));
- return {rows:rows.concat(extra),transition:extra[0][0],held:pollenFraction(anchor[3])===0&&last[3]>0};
-}
-
-async function extendPollen(rows,p,taxon,vars,snapshot,signal){
- const {europe,center}=await extensionGrid(p,snapshot);
- const cells=neighbors(europe,center);
- signal.throwIfAborted();
- const start=snapshot?europe.times.findIndex(t=>Date.parse(t)===rows.at(-1)[0]):0;
- if(start<0)throw Error('Missing European anchor hour');
- const grids=await Promise.all(cells.map(({k})=>snapshot
-  ?pollenCell(europe,taxon,k,start)
-  :livePollenCell(geographicCell(europe,k),vars,signal)));
- signal.throwIfAborted();
- const result=joinPollen(rows,cells,grids);
- const model=snapshot?'run '+europe.times[0].slice(0,10):'live Best Time Series';
- const from=new Date(result.transition).toISOString().slice(0,16).replace('T',' ');
- result.note=' · Dashed line: Europe '+model+' from '+from+' UTC. Heat sum and pollen left anchored to Northern Europe.';
- if(result.held)result.note+=' No European pollen at handover, so the regional fraction is held constant.';
- return result;
 }
 
 function initLayers({map,rotate,domain,loadSnapshot,region,point}){
@@ -246,7 +173,7 @@ function initLayers({map,rotate,domain,loadSnapshot,region,point}){
     for(let i=0;i<size;i++){
      const k=cell(m,...rotate(lat,lons[i]));
      if(k<0)continue;
-     const key=state.hourly?tileKey(m,k):'';
+     const key=state.spatial?tileKey(m,k):'';
      if(!groups.has(key))groups.set(key,[]);
      groups.get(key).push(k,4*(j*size+i));
     }
@@ -283,11 +210,12 @@ function initLayers({map,rotate,domain,loadSnapshot,region,point}){
   $('mapValue').textContent='';$('legend').textContent='';$('scale').hidden=true;
   $('timeControl').hidden=true;time.replaceChildren();
  }
- function choose(times){
-  const target=selectedTime??Date.parse(times[0]);
-  const index=times.reduce((best,t,i)=>Math.abs(Date.parse(t)-target)<Math.abs(Date.parse(times[best])-target)?i:best,0);
-  time.replaceChildren(...times.map(t=>new Option(t.slice(0,16).replace('T',' '),t)));
-  time.selectedIndex=index;selectedTime=Date.parse(times[index]);$('timeControl').hidden=false;
+ function choose(days,label='forecast'){
+  const values=days.map(d=>typeof d==='string'?d:d.date);
+  const target=selectedTime??Date.parse(values.at(-1));
+  const index=values.reduce((best,t,i)=>Math.abs(Date.parse(t)-target)<Math.abs(Date.parse(values[best])-target)?i:best,0);
+  time.replaceChildren(...days.map(d=>new Option(d.date+' · '+(d.history?'history':label),d.date)));
+  time.selectedIndex=index;selectedTime=Date.parse(values[index]);$('timeControl').hidden=false;
   return index;
  }
  async function show(){
@@ -306,20 +234,36 @@ function initLayers({map,rotate,domain,loadSnapshot,region,point}){
     if(unsupported()){info.textContent=unsupported();return;}
     const {m,mask}=await onset(name,taxon);
     if(id!==revision)return;
-    const d=m.days[choose(m.days.map(d=>d.date))];
-    const get=await probability(m,d);
+    const archived=await mapHistoryDays('regional','onset').catch(()=>[]);
+    const current=m.days.map(d=>({...d,model_run_utc:m.model_run_utc}));
+    const days=dailyMapDays(current,archived),entry=days[choose(days,'M7')],historical=!!entry.history;
+    const get=historical?null:await probability(m,entry);
     if(id!==revision)return;
-    Object.assign(state,{m,mask,load:()=>get,format:v=>(100*v).toFixed(2)+'%',
-     description:'Daily M7 snapshot · '+d.date+' UTC'+(d.state==='held'?' · Held at '+d.target:'')});
+    Object.assign(state,{m,mask,spatial:true,load:async tile=>{
+      if(historical)return await historicalOnsetTile('regional',entry.date,name,tile,m);
+      return get;
+     },format:v=>(100*v).toFixed(2)+'%',
+     description:`Daily M7 ${historical?'history':'forecast'} · ${entry.date} UTC · model run ${entry.model_run_utc||'legacy source'} · exact zero is data; grey means missing (NaN)`+
+      (!historical&&entry.state==='held'?' · Held at '+entry.target:'')});
    }else{
     const m=await manifest(key);
     if(id!==revision)return;
-    const index=choose(m.times),v=kind==='heat'?1:2,field=m.variables[v]+'POLLEN_'+taxon;
-    const unit=m.units[field],percent=v===2&&unit==='1';
-    if(v===1)[state.min,state.max]=m.ranges[field];
-    Object.assign(state,{m,hourly:true,description:'Daily SILAM snapshot · '+time.selectedOptions[0].text+' UTC',
-     format:z=>percent?(z*100).toFixed(2)+'%':Number(z.toPrecision(6))+' '+unit,
-     load:async key=>{const get=await hourlyTile(m,taxon,key,index);return k=>get(k,index,v);}});
+    const archived=await mapHistoryDays(key).catch(()=>[]);
+    if(id!==revision)return;
+    const current=m.days.map((d,index)=>({...d,index}));
+    const days=dailyMapDays(current,archived);
+    const index=choose(days),entry=days[index];
+    const v=kind==='pollen'?0:kind==='heat'?1:2,field=m.variables[v];
+    const unit=m.units[field],percent=kind==='left'&&(unit==='1'||unit==='fraction'||unit==='frac.');
+    [state.min,state.max]=entry.ranges?.[field]||m.ranges[field];
+    const historical=!!entry.history,day=entry.date;
+    const run=historical?entry.model_run_utc:m.model_run_utc;
+    Object.assign(state,{m,spatial:true,description:`Daily SILAM ${historical?'history':'forecast'} · ${day} UTC · model run ${run} · ${m.aggregation[field]} · exact zero is data; grey means missing (NaN)`,
+     format:z=>percent?(100*z).toFixed(2)+'%':Number(z.toPrecision(6))+' '+unit,
+     load:async tile=>{
+      if(historical){const get=await historicalPollenTile(key,day,taxon,tile,m);return k=>get(k)(v);}
+      const get=await dailyTile(m,taxon,tile,day);return k=>get(k,v);
+     }});
    }
    if(kind!=='habitat'){
     $('legend').textContent=state.format(state.min)+' — '+state.format(state.max)+' · Grey = missing'+(state.mask?' · Clear = no inferred source':'');
