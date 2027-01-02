@@ -55,6 +55,7 @@ FULL_SCRIPTS = {
 NON_PUBLISH_PREFIXES = ("docs/", "analysis/")
 NON_PUBLISH_PATHS = {
     "cloudflare-worker.js",
+    "scripts/probe_live_silam.mjs",
     ".github/workflows/benchmark-silam.yml",
     ".github/workflows/predict-birch.yml",
     ".github/workflows/probe-backfill.yml",
@@ -79,7 +80,7 @@ def classify_changes(paths):
     full = False
     frontend = False
     for path in paths:
-        path = str(path).lstrip("./")
+        path = str(path).removeprefix("./")
         frontend |= path in FRONTEND_SET
         full |= path in FULL_WORKFLOWS or path in FULL_SCRIPTS
         full |= any(path.startswith(prefix) for prefix in DATA_PATHS)

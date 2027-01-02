@@ -73,6 +73,10 @@ jobs:
           main_sha=$(git rev-parse FETCH_HEAD)
           frontend_sha=$(python "$RUNNER_TEMP/main-selector/scripts/pages_publish.py" \
             compatible-frontend "$GITHUB_WORKSPACE" "${{ steps.snapshot.outputs.data_sha }}" "$main_sha")
+          if [[ "$frontend_sha" != "$main_sha" ]]; then
+            echo "::error::Frontend revision $main_sha is blocked by a newer data/schema or publication change. A successful full refresh is required; refusing to republish an older frontend."
+            exit 1
+          fi
           frontend_source="$RUNNER_TEMP/latest-main"
           mkdir -p "$frontend_source"
           git archive "$frontend_sha" | tar -xf - -C "$frontend_source"

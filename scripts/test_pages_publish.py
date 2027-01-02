@@ -198,6 +198,20 @@ class PagesPublishTest(unittest.TestCase):
         self.assertEqual(pages.classify_changes(["docs/station-weather.md", "scripts/test_weather.mjs"]),
                          {"full":False,"frontend":False})
 
+    def test_live_probe_and_ci_changes_do_not_block_frontend(self):
+        changed = [".github/workflows/test-daily-silam-maps.yml",
+                   "scripts/probe_live_silam.mjs", "cloudflare-worker.js",
+                   "scripts/test_timeline.mjs", "docs/issue-22-live-diagnosis.md",
+                   "index.html", "history.js", "birch-viewer.js"]
+        self.assertEqual(pages.classify_changes(changed),
+                         {"full":False,"frontend":True})
+        self.assertEqual(pages.classify_changes(["./.github/workflows/test-daily-silam-maps.yml"]),
+                         {"full":False,"frontend":False})
+        self.assertEqual(pages.classify_changes([".github/workflows/static-silam.yml"]),
+                         {"full":True,"frontend":False})
+        self.assertEqual(pages.classify_changes(["scripts/unknown_data_generator.py"]),
+                         {"full":True,"frontend":False})
+
     def test_compatible_revision_stops_before_new_data_and_mixed_commit(self):
         with tempfile.TemporaryDirectory() as work:
             repo = Path(work)
@@ -218,7 +232,15 @@ class PagesPublishTest(unittest.TestCase):
             (repo / "docs.md").write_text("report\n")
             git("add", "docs.md")
             git("commit", "-m", "docs only")
+            (repo / ".github" / "workflows").mkdir(parents=True)
+            (repo / ".github" / "workflows" / "test-daily-silam-maps.yml").write_text("test\n")
+            (repo / "scripts").mkdir()
+            (repo / "scripts" / "probe_live_silam.mjs").write_text("// probe only\n")
+            (repo / "index.html").write_text("new frontend\n")
+            git("add", ".")
+            git("commit", "-m", "live probe and frontend")
             compatible = git("rev-parse", "HEAD")
+            self.assertEqual(pages.compatible_frontend_revision(repo, data_sha, compatible), compatible)
             (repo / "index.html").write_text("mixed update\n")
             (repo / "source-mask.json").write_text('{"new":true}\n')
             git("add", ".")
