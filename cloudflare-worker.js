@@ -15,11 +15,14 @@ export default {
     };
     const error = (text,status) => new Response(text,{status,headers:cors});
     const vars = p.get("var") || "";
-    const weather = vars === "temp_2m,relat_humid_2m,prec_rate,windspeed_10m";
+    const requested = vars.split(",");
+    const weatherNames = ["temp_2m","relat_humid_2m","prec_rate","windspeed_10m"];
+    const weather = requested.length === weatherNames.length &&
+      new Set(requested).size === weatherNames.length && weatherNames.every(v => requested.includes(v));
     const names = /^(cnc|heatsum|poll_left)_POLLEN_(ALDER_m22|BIRCH_m22|HAZEL_m23)$/;
     const lat = Number(p.get("latitude")), lon = Number(p.get("longitude"));
     if(request.method!=="GET" || !Object.hasOwn(models,region) ||
-       (weather ? p.has("vertCoord") : !vars.split(",").every(v=>names.test(v)) || vars.split(",").length>3) ||
+       (weather ? p.has("vertCoord") : !requested.every(v=>names.test(v)) || requested.length>3) ||
        !p.has("latitude") || !p.has("longitude") ||
        !Number.isFinite(lat) || Math.abs(lat)>90 || !Number.isFinite(lon) || Math.abs(lon)>180 ||
        (p.has("vertCoord") && p.get("vertCoord")!=="12.5"))

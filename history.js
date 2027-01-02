@@ -1,8 +1,5 @@
 'use strict';
 const utcDay=86400000;
-function historyStart(weeks=Number($('historyWeeks').value),now=Date.now()){
- return Math.floor(now/utcDay)*utcDay-weeks*7*utcDay;
-}
 
 async function archiveIndex(){
  return cached('history/index.json',async()=>{
@@ -62,12 +59,11 @@ async function archiveDay(key,day,kind,grid,k,taxon){
   return Number.isFinite(n)?n:null;
  }
  const time=Date.parse(day);
- if(kind==='onset')return [[time,value(taxon==='birch'?0:1)]];
  return [[time,value(taxon==='birch'?0:1)]];
 }
 
-function combineHistory(rows,past,start,step){
- const current=rows.filter(row=>row[0]>=start);
+function combineHistory(rows,past,step){
+ const current=rows;
  if(!current.length)return rows;
  const prior=past.filter(row=>row[0]>=start&&row[0]<current[0][0]);
  const result=[];
@@ -81,39 +77,61 @@ function combineHistory(rows,past,start,step){
 }
 
 async function withHistory(rows,kind,key,p,taxon){
- const start=historyStart(),step=utcDay;
+ const step=utcDay;
  const previous=[];
- if(rows[0][0]>start+step){
+ if(rows.length){
   try{
    const {grid,days}=(await archiveIndex())[key];
    const k=cell(grid,...rotatedPoint(grid,p));
    if(k<0)throw Error('Outside historical grid');
-   const dates=Object.keys(days).filter(day=>days[day][kind]&&Date.parse(day)>=start&&
-    Date.parse(day)<rows[0][0]).sort();
+   const dates=Object.keys(days).filter(day=>days[day][kind]&&Date.parse(day)<rows[0][0]).sort();
    const blocks=await Promise.all(dates.map(day=>archiveDay(key,day,kind,grid,k,taxon).catch(()=>[])));
    previous.push(...blocks.flat());
   }catch{ /* Current forecast remains usable if the optional archive is unavailable. */ }
  }
  const first=previous.findIndex(row=>row.slice(1).some(Number.isFinite));
- return combineHistory(rows,first<0?[]:previous.slice(first),start,step);
+ return combineHistory(rows,first<0?[]:previous.slice(first),step);
 }
 
 // Plotly matches subplots within a figure. Keep the three separate figures on
 // the same UTC window as well, even when their data arrive in a different order.
 let timelineZoom=null;
+let timelineRevision=0;
 const syncingTimeline=new WeakSet();
 
 function timelinePanels(){
- return ['chart','onsetChart','weatherChart'].map($).filter(el=>!el.hidden&&el.data?.length);
+ return ['chart','onsetChart','weatherChart'].map($).filter(el=>!el.hidden&&(el.timelineTraces||el.data)?.length);
 }
 
-function traceEnd(traces){
- return traces.reduce((end,trace)=>Math.max(end,Date.parse(trace.x.at(-1))||0),0);
+function finiteExtent(traces){
+ let min=Infinity,max=-Infinity;
+ for(const trace of traces){
+  const count=Math.min(trace.x?.length||0,trace.y?.length||0);
+  for(let i=0;i<count;i++){
+   const time=Date.parse(trace.x[i]),value=trace.y[i];
+   if(Number.isFinite(time)&&Number.isFinite(value)){min=Math.min(min,time);max=Math.max(max,time);}
+  }
+ }
+ return min===Infinity?null:[min,max];
 }
-function timelineRange(end){
- const start=historyStart();
- for(const el of timelinePanels())end=Math.max(end,traceEnd(el.data));
- return [start,Math.max(end,start+hourMs)].map(t=>new Date(t).toISOString());
+
+function resetTimeline(){
+ timelineZoom=null;timelineRevision++;
+ for(const el of ['chart','onsetChart','weatherChart'].map($)){
+  if(!el)continue;
+  el.timelineKind=null;el.timelineTraces=null;el.timelineBounds=null;
+ }
+}
+
+function timelineRange(incoming=null){
+ const panels=timelinePanels().map(el=>({kind:el.timelineKind,traces:el.timelineTraces||el.data}));
+ if(incoming)panels.push(incoming);
+ const hourly=panels.filter(panel=>panel.kind==='hourly').map(panel=>finiteExtent(panel.traces)).filter(Boolean);
+ const source=hourly.length?hourly:panels.filter(panel=>panel.kind==='onset').map(panel=>finiteExtent(panel.traces)).filter(Boolean);
+ if(!source.length)return null;
+ const start=Math.min(...source.map(range=>range[0]));
+ const end=Math.max(...source.map(range=>range[1]));
+ return [new Date(start).toISOString(),new Date(end===start?end+(hourly.length?hourMs:utcDay):end).toISOString()];
 }
 
 function missingBands(trace,range,step){
@@ -137,6 +155,7 @@ function missingBands(trace,range,step){
 }
 
 function timelineShapes(traces,lines,range,step){
+ if(!range)return lines;
  // Shade only periods where neither model has data on the same panel.
  const panels=new Map();
  for(const trace of traces){
@@ -160,7 +179,7 @@ function setTimelineRange(el,range,full){
  }
  if(full){
   const lines=el.layout.shapes?.filter(s=>s.type==='line')||[];
-  changes.shapes=timelineShapes(el.data,lines,full,el.id==='onsetChart'?utcDay:hourMs);
+  changes.shapes=timelineShapes(el.timelineTraces||el.data,lines,full,el.timelineKind==='onset'?utcDay:hourMs);
  }
  syncingTimeline.add(el);
  return Plotly.relayout(el,changes).finally(()=>syncingTimeline.delete(el));
@@ -172,30 +191,33 @@ function syncTimeline(event){
  if(!keys.length)return;
  const reset=keys.some(k=>k.endsWith('autorange')&&event[k]);
  timelineZoom=reset?null:this._fullLayout.xaxis.range.slice();
- const range=timelineZoom||timelineRange(0);
+ const range=timelineZoom||timelineRange();
+ if(!range)return;
  for(const el of timelinePanels()){
   if(el!==this||reset)setTimelineRange(el,range);
  }
 }
 
-async function renderTimeline(el,traces,layout){
- const full=timelineRange(traceEnd(traces)),range=timelineZoom||full;
+async function renderTimeline(el,traces,layout,kind='hourly'){
+ const revision=timelineRevision;
+ el.timelineKind=kind;el.timelineTraces=traces;
+ const full=timelineRange({kind,traces}),range=timelineZoom||full;
  Object.assign(layout.margin,{l:65,r:25,autoexpand:false});
  for(const key of Object.keys(layout).filter(k=>/^xaxis\d*$/.test(k))){
-  Object.assign(layout[key],{range:range.slice(),autorange:false,tickformat:'%d %b\n%H:%M',gridcolor:'#e4eaed'});
+  Object.assign(layout[key],{tickformat:'%d %b\n%H:%M',gridcolor:'#e4eaed'});
+  if(range)Object.assign(layout[key],{range:range.slice(),autorange:false});
  }
- layout.shapes=timelineShapes(traces,layout.shapes||[],full,el.id==='onsetChart'?utcDay:hourMs);
+ layout.shapes=timelineShapes(traces,layout.shapes||[],full,kind==='onset'?utcDay:hourMs);
  const pending=Plotly.react(el,traces,layout,{responsive:true,displaylogo:false});
  el.timelineHandler??=syncTimeline.bind(el);
  el.removeListener('plotly_relayout',el.timelineHandler);
  el.on('plotly_relayout',el.timelineHandler);
- const updates=[pending];
- for(const other of timelinePanels()){
-  if(other!==el&&other.timelineBounds!==full.join()){
-   other.timelineBounds=full.join();
-   updates.push(setTimelineRange(other,range,full));
-  }
- }
- el.timelineBounds=full.join();
- await Promise.all(updates);
+ await pending;
+ if(revision!==timelineRevision||el.timelineTraces!==traces)return;
+ const latest=timelineRange(),latestRange=timelineZoom||latest;
+ if(!latest)return;
+ await Promise.all(timelinePanels().map(panel=>{
+  panel.timelineBounds=latest.join();
+  return setTimelineRange(panel,latestRange,latest);
+ }));
 }

@@ -142,7 +142,7 @@ function initLayers({map,rotate,domain,loadSnapshot,region,point}){
    await renderTimeline(chart,[{x,y,type:'scatter',mode:'lines+markers',connectgaps:false,
     line:{color:'#286c83'},hovertemplate:'%{x}<br>%{y:.2%}<extra></extra>'}],
     {margin:{t:12,b:55},xaxis:{type:'date',title:'Time (UTC)'},
-     yaxis:{range:[0,1],tickformat:'.0%',fixedrange:true},showlegend:false});
+     yaxis:{range:[0,1],tickformat:'.0%',fixedrange:true},showlegend:false},'onset');
   }catch(e){if(id===seriesRevision)msg.textContent='P(onset) unavailable. '+e.message;}
  }
  function color(v,min,max){
