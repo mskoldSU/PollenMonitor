@@ -7,6 +7,7 @@ on:
       - 'birch-viewer.js'
       - 'weather.js'
       - 'history.js'
+      - 'point-series.js'
       - 'stations.js'
       - 'station-charts.js'
       - 'station-forecast-charts.js'
@@ -80,6 +81,8 @@ jobs:
             python scripts/test_pages_publish.py
             node scripts/test_station_charts.mjs
             node scripts/test_weather.mjs
+            node scripts/test_point_series.mjs
+            node scripts/test_daily_map.mjs
           )
           python "$frontend_source/scripts/pages_publish.py" overlay _site "$frontend_source" \
             --run-id "${{ steps.snapshot.outputs.run_id }}" \
@@ -88,6 +91,9 @@ jobs:
             | tee "$RUNNER_TEMP/frontend-publication-summary.json"
           cat "$RUNNER_TEMP/frontend-publication-summary.json" >> "$GITHUB_STEP_SUMMARY"
           echo "frontend_sha=$frontend_sha" >> "$GITHUB_OUTPUT"
+      - name: Measure live SILAM point availability and latency
+        continue-on-error: true
+        run: node scripts/probe_live_silam.mjs
       - name: Check final website size
         run: du -sb _site && test "$(du -sb _site | cut -f1)" -lt 950000000
       - uses: actions/upload-pages-artifact@v3
