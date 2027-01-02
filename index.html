@@ -8,7 +8,7 @@
 <script src="https://cdn.plot.ly/plotly-basic-2.35.2.min.js"></script>
 <script src="./birch-viewer.js?v=8"></script>
 <script src="./weather.js?v=7"></script>
-<script src="./history.js?v=5"></script>
+<script src="./history.js?v=6"></script>
 <script src="./point-series.js?v=1"></script>
 <script src="./station-charts.js?v=5"></script>
 <script src="./station-forecast-charts.js?v=3"></script>
@@ -50,7 +50,7 @@
 <div id="map" aria-label="Clickable location map"></div><p id="location" class="muted"></p><p id="mapNotice" class="muted" role="status">Blue outline: selected SILAM grid extent (outer grid centres).</p>
 <details id="fallback"><summary>Direct CSV links and manual import</summary><p>Open the concentration link to test the SILAM endpoint directly. If both links return CSV, save the files and import them here. A successful direct download does not guarantee browser cross-origin access.</p><p><a id="linkA" target="_blank" rel="noopener">Concentration CSV</a> · <a id="linkB" target="_blank" rel="noopener">Phenology CSV</a></p><label>Concentration CSV <input id="fileA" type="file" accept=".csv,.txt,text/csv"></label><label>Phenology CSV <input id="fileB" type="file" accept=".csv,.txt,text/csv"></label><button id="import">Plot CSV files</button></details>
 </section><section class="panel">
-<div class="toolbar"><span class="muted"><span style="display:inline-block;width:12px;height:12px;background:#e4e8eb;border:1px solid #ccd3d8;vertical-align:middle"></span> No data · Past values are model output (UTC)</span></div>
+<p class="muted">Live SILAM · Available hourly data (UTC); missing values appear as gaps.</p>
 <div id="status" role="status" aria-live="polite">Select a location.</div><div id="chart"></div><h3 id="onsetTitle" style="font-size:15px;margin-bottom:4px"></h3>
 <p id="onsetInfo" class="muted" role="status"></p><div id="onsetChart" style="height:235px" hidden></div>
 <h3 style="font-size:15px;margin-bottom:4px">Hourly SILAM weather time series</h3>

@@ -65,7 +65,7 @@ async function archiveDay(key,day,kind,grid,k,taxon){
 function combineHistory(rows,past,step){
  const current=rows;
  if(!current.length)return rows;
- const prior=past.filter(row=>row[0]>=start&&row[0]<current[0][0]);
+ const prior=past.filter(row=>row[0]<current[0][0]);
  const result=[];
  for(const row of prior.concat(current)){
   if(result.length&&row[0]-result.at(-1)[0]>step){
@@ -100,7 +100,7 @@ let timelineRevision=0;
 const syncingTimeline=new WeakSet();
 
 function timelinePanels(){
- return ['chart','onsetChart','weatherChart'].map($).filter(el=>!el.hidden&&(el.timelineTraces||el.data)?.length);
+ return ['chart','onsetChart','weatherChart'].map($).filter(el=>!el.hidden&&el.timelineKind&&el.timelineTraces?.length);
 }
 
 function finiteExtent(traces){
@@ -134,53 +134,13 @@ function timelineRange(incoming=null){
  return [new Date(start).toISOString(),new Date(end===start?end+(hourly.length?hourMs:utcDay):end).toISOString()];
 }
 
-function missingBands(trace,range,step){
- const start=Date.parse(range[0]),end=Date.parse(range[1]),bands=[];
- let previous=null;
- function shade(a,b){
-  if(b<=a)return;
-  bands.push({type:'rect',layer:'below',xref:trace.xaxis||'x',yref:(trace.yaxis||'y')+' domain',
-   x0:new Date(a).toISOString(),x1:new Date(b).toISOString(),y0:0,y1:1,
-   fillcolor:'#e4e8eb',line:{width:0}});
- }
- for(let i=0;i<trace.x.length;i++){
-  if(!Number.isFinite(trace.y[i]))continue;
-  const time=Date.parse(trace.x[i]);
-  if(previous===null)shade(start,time);
-  else if(time-previous>step)shade(previous,time);
-  previous=time;
- }
- shade(previous??start,end);
- return bands;
-}
-
-function timelineShapes(traces,lines,range,step){
- if(!range)return lines;
- // Shade only periods where neither model has data on the same panel.
- const panels=new Map();
- for(const trace of traces){
-  const key=(trace.xaxis||'x')+':'+(trace.yaxis||'y');
-  if(!panels.has(key))panels.set(key,{xaxis:trace.xaxis,yaxis:trace.yaxis,points:new Map()});
-  const points=panels.get(key).points;
-  trace.x.forEach((time,i)=>{if(Number.isFinite(trace.y[i]))points.set(Date.parse(time),1);});
- }
- const bands=[...panels.values()].flatMap(({xaxis,yaxis,points})=>{
-  const times=[...points.keys()].sort((a,b)=>a-b);
-  return missingBands({x:times.map(t=>new Date(t).toISOString()),y:times.map(()=>1),xaxis,yaxis},range,step);
- });
- return [...lines,...bands];
-}
-
 function setTimelineRange(el,range,full){
  const changes={};
  for(const key of Object.keys(el.layout).filter(k=>/^xaxis\d*$/.test(k))){
   changes[key+'.range']=range.slice();
   changes[key+'.autorange']=false;
  }
- if(full){
-  const lines=el.layout.shapes?.filter(s=>s.type==='line')||[];
-  changes.shapes=timelineShapes(el.timelineTraces||el.data,lines,full,el.timelineKind==='onset'?utcDay:hourMs);
- }
+ // Do not fill missing hours with grey rectangles; traces retain their gaps.
  syncingTimeline.add(el);
  return Plotly.relayout(el,changes).finally(()=>syncingTimeline.delete(el));
 }
@@ -207,7 +167,7 @@ async function renderTimeline(el,traces,layout,kind='hourly'){
   Object.assign(layout[key],{tickformat:'%d %b\n%H:%M',gridcolor:'#e4eaed'});
   if(range)Object.assign(layout[key],{range:range.slice(),autorange:false});
  }
- layout.shapes=timelineShapes(traces,layout.shapes||[],full,kind==='onset'?utcDay:hourMs);
+ // Keep only explicitly supplied annotations/shapes; no missing-data shading.
  const pending=Plotly.react(el,traces,layout,{responsive:true,displaylogo:false});
  el.timelineHandler??=syncTimeline.bind(el);
  el.removeListener('plotly_relayout',el.timelineHandler);

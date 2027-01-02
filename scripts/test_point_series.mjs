@@ -36,3 +36,22 @@ assert.equal(plotted.traces[3].line.dash,'dash');
 assert.equal(plotted.traces[3].customdata[0],100);
 assert.equal(plotted.traces[4].customdata[0],10);
 console.log('Live point series retain the available model when its comparison fails.');
+
+// The live point view has no history selector or missing-interval shading.
+assert.ok(!html.includes('id="historyWeeks"'));
+assert.ok(!html.includes('No data · Past values'));
+const timeline=vm.createContext({});
+const panels={chart:{hidden:false},onsetChart:{hidden:false},weatherChart:{hidden:false}};
+timeline.$=id=>panels[id];
+timeline.hourMs=h;
+vm.runInContext(readFileSync('history.js','utf8'),timeline);
+const iso=n=>new Date(n*h).toISOString();
+panels.chart.timelineKind='hourly';
+panels.chart.timelineTraces=[{x:[iso(1),iso(2),iso(3)],y:[0,null,1]}];
+panels.onsetChart.timelineKind='onset';
+panels.onsetChart.timelineTraces=[{x:[iso(0),iso(24)],y:[0,1]}];
+assert.deepEqual([...timeline.timelineRange()],[iso(1),iso(3)]);
+assert.equal(timeline.missingBands,undefined);
+assert.deepEqual(JSON.parse(JSON.stringify(timeline.combineHistory([[3*h,1]],[[h,0]],h))),[[h,0],[2*h,null],[3*h,1]]);
+timeline.resetTimeline();
+assert.equal(timeline.timelineRange(),null);
