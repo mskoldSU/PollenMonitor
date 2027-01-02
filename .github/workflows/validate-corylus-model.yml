@@ -10,6 +10,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'model-corylus-m7-v1'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
     steps:
       - name: Fetch versioned fitted model
         env:
@@ -48,3 +51,9 @@ jobs:
         with:
           name: corylus-model-validation
           path: model-validation.txt
+      - name: Refresh Pages with the validated model release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run static-silam.yml --ref main
