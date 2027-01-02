@@ -23,6 +23,6 @@ const dates=context.dailyMapDays(
  [{date:'2027-01-08',index:0},{date:'2027-01-09',index:1}],
  ['2027-01-01','2027-01-08']);
 assert.deepEqual(JSON.parse(JSON.stringify(dates)),[
- '2027-01-01',{date:'2027-01-08',index:0},{date:'2027-01-09',index:1}
+ {date:'2027-01-01',history:true},{date:'2027-01-08',index:0},{date:'2027-01-09',index:1}
 ]);
 console.log('Daily SILAM Float32 decoding, zero handling, and forecast/history date joins passed.');
