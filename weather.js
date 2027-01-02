@@ -128,15 +128,17 @@ async function pointWeather(key,p,snapshot,pollenEnd){
   throw Error('Live pollen and weather horizons differ. Refresh to retry.');
  if(key==='europe')return base;
  try{
-  const {europe,center}=await extensionGrid(p,snapshot);
-  return await extendWeather(base,europe,center,
-   i=>snapshot?weatherCell(europe,i):liveWeather('europe',geographicCell(europe,i),pollenEnd));
- }catch(e){return {...base,warning:'Regional hours only · '+e.message};}
+  let comparison;
+  if(snapshot){
+   const m=await manifest('europe'),k=cell(m,...rotatedPoint(m,p));
+   if(k<0)throw Error('Point outside European grid');
+   comparison=await weatherCell(m,k);
+  }else comparison=await liveWeather('europe',p,pollenEnd);
+  return {...base,comparison};
+ }catch(e){return {...base,warning:'Europe unavailable · '+e.message};}
 }
 
 function clearWeather(){
- $('fadeControl').hidden=true;
- $('fadeWeather').onchange=null;
  $('weatherChart').hidden=true;
  $('weatherInfo').textContent='';
 }
@@ -146,31 +148,20 @@ async function showWeather(id,key,p,snapshot,pollenEnd){
  try{
   const series=await pointWeather(key,p,snapshot,pollenEnd);
   if(id!==generation)return;
-  const rows=await withHistory(series.times.map((t,i)=>[t,...series.values[i]]),'weather',key,p);
-  if(id!==generation)return;
-  const original=series.rawValues&&new Map(series.times.map((t,i)=>[t,series.rawValues[i]]));
-  series.times=rows.map(row=>row[0]);
-  series.values=rows.map(row=>row.slice(1));
-  if(original)series.rawValues=series.times.map((t,i)=>original.get(t)??series.values[i]);
-  const stamp=t=>new Date(t).toISOString().slice(0,16).replace('T',' ')+' UTC';
-  let label=(snapshot?'Snapshot':'Live')+' · '+models[key].name+' run '+stamp(series.run);
-  if(series.times[0]<series.run)label+=' · Archived forecasts from '+stamp(series.times[0]);
-  if(series.transition)label+=' · Dashed line marks interpolated Europe from '+stamp(series.transition)+' (run '+stamp(series.europeRun)+')';
-  if(series.warning)label+=' · '+series.warning;
-  const toggle=$('fadeWeather');
-  const fields=['temperature','humidity','precipitation','wind'].filter((_,i)=>series.offsets?.[i]!=null);
-  $('fadeControl').hidden=!fields.length;
-  function render(){
-   const adjusted=fields.length&&toggle.checked;
-   let note='';
-   if(adjusted)note=' · Last-hour offsets for '+fields.join(', ')+' fade to zero over '+fadeHours+' hours. VPD is recalculated. Precipitation is unchanged.';
-   else if(series.transition)note=' · Unadjusted European extension.';
-   $('weatherInfo').textContent=label+note;
-   return plotWeather(adjusted||!series.rawValues?series:{...series,values:series.rawValues});
+  async function addHistory(s,regionKey){
+   const rows=await withHistory(s.times.map((t,i)=>[t,...s.values[i]]),'weather',regionKey,p);
+   return {...s,times:rows.map(row=>row[0]),values:rows.map(row=>row.slice(1))};
   }
-  if(fields.length)toggle.onchange=render;
+  const [base,comparison]=await Promise.all([addHistory(series,key),series.comparison?addHistory(series.comparison,'europe'):null]);
+  if(id!==generation)return;
+  const stamp=t=>new Date(t).toISOString().slice(0,16).replace('T',' ')+' UTC';
+  let label=(snapshot?'Snapshot':'Live')+' · '+models[key].name+' run '+stamp(base.run);
+  if(base.times[0]<base.run)label+=' · Archived forecasts from '+stamp(base.times[0]);
+  if(comparison)label+=' · Europe run '+stamp(comparison.run)+' · Solid: Northern Europe; dashed: Europe';
+  if(series.warning)label+=' · '+series.warning;
+  $('weatherInfo').textContent=label;
   $('weatherChart').hidden=false;
-  await render();
+  await plotWeather({...base,comparison,modelName:key==='regional'?'Northern Europe':'Europe'});
  }catch(e){
   if(id===generation){
    clearWeather();
@@ -179,27 +170,28 @@ async function showWeather(id,key,p,snapshot,pollenEnd){
  }
 }
 
-function plotWeather({times,values,transition}){
+function plotWeather({times,values,comparison,modelName}){
  const names=['Temperature (°C)','Relative humidity (%)','Vapour pressure deficit (kPa)','Precipitation intensity (mm/h)','Wind speed (m/s)'];
- const x=times.map(t=>new Date(t).toISOString()),rows=values.map(weatherValues);
- const layout={margin:{l:60,r:20,t:34,b:60},showlegend:false,annotations:[],shapes:[],
+ const layout={margin:{l:60,r:20,t:comparison?54:34,b:60},showlegend:!!comparison,legend:{orientation:'h',x:0,y:1.09,groupclick:'togglegroup'},annotations:[],shapes:[],
   hovermode:'x unified',grid:{rows:5,columns:1,pattern:'independent',ygap:.32}};
- const traces=names.map((name,i)=>{
-  const suffix=i?String(i+1):'',xaxis='x'+suffix,yaxis='y'+suffix;
+ const datasets=[{times,values,name:modelName||'Selected model',dash:'solid'},...(comparison?[{...comparison,name:'Europe',dash:'dash'}]:[])];
+ for(let i=0;i<names.length;i++){
+  const suffix=i?String(i+1):'',yaxis='y'+suffix;
   layout['xaxis'+suffix]={type:'date',gridcolor:'#e4eaed',tickformat:'%d %b\n%H:%M',
    hoverformat:'%d %b %H:%M UTC',...(i===4?{title:{text:'Time (UTC)'}}:{matches:'x5',showticklabels:false})};
   layout['yaxis'+suffix]={gridcolor:'#e4eaed',fixedrange:true,rangemode:'tozero',
    ...(i===1?{range:[0,100]}:{}),zerolinecolor:'#79919c'};
-  layout.annotations.push({text:name,x:0,y:1,xref:'paper',yref:yaxis+' domain',
+  layout.annotations.push({text:names[i],x:0,y:1,xref:'paper',yref:yaxis+' domain',
    xanchor:'left',yanchor:'bottom',showarrow:false,font:{size:13}});
-  if(transition){
-   const boundary=new Date(transition).toISOString();
-   layout.shapes.push({type:'line',xref:xaxis,yref:yaxis+' domain',x0:boundary,x1:boundary,
-    y0:0,y1:1,line:{dash:'dash',color:'#87521a',width:1.5}});
-  }
-  return {name,x,y:rows.map(row=>row[i]),xaxis,yaxis,type:'scatter',mode:'lines',
-   line:{color:['#a45a22','#226b8a','#357651','#3064aa','#69548e'][i],width:1.8},
-   connectgaps:false,hovertemplate:'%{y:.'+[1,1,3,2,1][i]+'f}<extra></extra>'};
+ }
+ const traces=datasets.flatMap(({times,values,name,dash})=>{
+  const x=times.map(t=>new Date(t).toISOString()),rows=values.map(weatherValues);
+  return names.map((_,i)=>{
+   const suffix=i?String(i+1):'';
+   return {name,x,y:rows.map(row=>row[i]),xaxis:'x'+suffix,yaxis:'y'+suffix,type:'scatter',mode:'lines',
+    line:{color:['#a45a22','#226b8a','#357651','#3064aa','#69548e'][i],width:1.8,dash},
+    legendgroup:name,showlegend:i===0,connectgaps:false,hovertemplate:'%{y:.'+[1,1,3,2,1][i]+'f}<extra>%{fullData.name}</extra>'};
+  });
  });
  return renderTimeline($('weatherChart'),traces,layout);
 }

@@ -106,3 +106,29 @@ const bands=pollen.missingBands({x:[1,2,3,4].map(iso),y:[0,null,2,0],xaxis:'x2',
 assert.deepEqual(Array.from(bands,b=>[Date.parse(b.x0)/h,Date.parse(b.x1)/h]),[[0,1],[1,3],[4,5]]);
 assert.ok(bands.every(b=>b.layer==='below'&&b.xref==='x2'&&b.yref==='y2 domain'));
 assert.equal(pollen.missingBands({x:[0,1].map(iso),y:[0,0]},[iso(0),iso(1)],h).length,0);
+
+// Independent model traces: union coverage and full Europe horizon.
+const dual=[
+ {x:[1,2].map(iso),y:[0,1],xaxis:'x',yaxis:'y'},
+ {x:[1,2,3,4].map(iso),y:[null,2,3,4],xaxis:'x',yaxis:'y'}
+];
+assert.equal(pollen.traceEnd(dual),4*h);
+assert.deepEqual(Array.from(pollen.timelineShapes(dual,[],[iso(0),iso(4)],h),b=>[Date.parse(b.x0)/h,Date.parse(b.x1)/h]),[[0,1]]);
+let plotted;
+pollen.$=()=>null;
+pollen.renderTimeline=(_,traces,layout)=>{plotted={traces,layout};};
+pollen.status=()=>{};
+const begin=html.indexOf('function pointPollenAxis('),stop=html.indexOf('const proxy=',begin);
+vm.runInContext(html.slice(begin,stop),pollen);
+pollen.plot([[h,0,20,.5],[2*h,1,21,.4]],'test',[[h,100,10,.9],[3*h,144,12,.8]],'Northern Europe');
+assert.equal(plotted.traces.length,6);
+assert.equal(plotted.traces[0].line.dash,'solid');
+assert.equal(plotted.traces[3].line.dash,'dash');
+assert.equal(plotted.traces[3].y[1],12);
+assert.equal(plotted.traces[4].y[0],10);
+assert.ok(plotted.layout.yaxis.range[1]>=12);
+pollen.plotWeather({times:[h],values:[[5,80,0,2]],modelName:'Northern Europe',comparison:{times:[h,2*h],values:[[8,90,1,3],[9,92,2,4]]}});
+assert.equal(plotted.traces.length,10);
+assert.equal(plotted.traces[0].y[0],5);
+assert.equal(plotted.traces[5].y[0],8);
+assert.equal(plotted.traces[5].line.dash,'dash');

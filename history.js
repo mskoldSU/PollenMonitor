@@ -81,9 +81,12 @@ function timelinePanels(){
  return ['chart','onsetChart','weatherChart'].map($).filter(el=>!el.hidden&&el.data?.length);
 }
 
+function traceEnd(traces){
+ return traces.reduce((end,trace)=>Math.max(end,Date.parse(trace.x.at(-1))||0),0);
+}
 function timelineRange(end){
  const start=historyStart();
- for(const el of timelinePanels())end=Math.max(end,Date.parse(el.data[0].x.at(-1)));
+ for(const el of timelinePanels())end=Math.max(end,traceEnd(el.data));
  return [start,Math.max(end,start+hourMs)].map(t=>new Date(t).toISOString());
 }
 
@@ -108,7 +111,19 @@ function missingBands(trace,range,step){
 }
 
 function timelineShapes(traces,lines,range,step){
- return [...lines,...traces.flatMap(trace=>missingBands(trace,range,step))];
+ // Shade only periods where neither model has data on the same panel.
+ const panels=new Map();
+ for(const trace of traces){
+  const key=(trace.xaxis||'x')+':'+(trace.yaxis||'y');
+  if(!panels.has(key))panels.set(key,{xaxis:trace.xaxis,yaxis:trace.yaxis,points:new Map()});
+  const points=panels.get(key).points;
+  trace.x.forEach((time,i)=>{if(Number.isFinite(trace.y[i]))points.set(Date.parse(time),1);});
+ }
+ const bands=[...panels.values()].flatMap(({xaxis,yaxis,points})=>{
+  const times=[...points.keys()].sort((a,b)=>a-b);
+  return missingBands({x:times.map(t=>new Date(t).toISOString()),y:times.map(()=>1),xaxis,yaxis},range,step);
+ });
+ return [...lines,...bands];
 }
 
 function setTimelineRange(el,range,full){
@@ -138,7 +153,7 @@ function syncTimeline(event){
 }
 
 async function renderTimeline(el,traces,layout){
- const full=timelineRange(Date.parse(traces[0].x.at(-1))),range=timelineZoom||full;
+ const full=timelineRange(traceEnd(traces)),range=timelineZoom||full;
  Object.assign(layout.margin,{l:65,r:25,autoexpand:false});
  for(const key of Object.keys(layout).filter(k=>/^xaxis\d*$/.test(k))){
   Object.assign(layout[key],{range:range.slice(),autorange:false,tickformat:'%d %b\n%H:%M',gridcolor:'#e4eaed'});

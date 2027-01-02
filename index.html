@@ -7,8 +7,8 @@
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.plot.ly/plotly-basic-2.35.2.min.js"></script>
 <script src="./birch-viewer.js?v=6"></script>
-<script src="./weather.js?v=5"></script>
-<script src="./history.js?v=2"></script>
+<script src="./weather.js?v=6"></script>
+<script src="./history.js?v=3"></script>
 <script src="./station-charts.js?v=4"></script>
 <script src="./station-forecast-charts.js?v=2"></script>
 <script src="./stations.js?v=5"></script>
@@ -62,7 +62,6 @@
 <p id="onsetInfo" class="muted" role="status"></p><div id="onsetChart" style="height:235px" hidden></div>
 <h3 style="font-size:15px;margin-bottom:4px">Hourly SILAM weather forecast</h3>
 <p id="weatherInfo" class="muted" role="status"></p>
-<label id="fadeControl" class="muted" hidden><input type="checkbox" id="fadeWeather" checked> Smooth the transition to Europe</label>
 <div id="weatherChart" style="height:680px" hidden></div></section></div>
 <footer>Source: <a href="https://thredds.silam.fmi.fi/thredds/catalog/catalog.html" target="_blank" rel="noopener">FMI SILAM THREDDS</a> · <span id="modelName">Regional v6.1</span> · Daily forecast run or live Best Time Series · Model output, not observations · UTC · Concentration at 12.5 m.</footer>
 </div>
@@ -149,29 +148,42 @@ function pointPollenAxis(values){
  const ticks=[0,1,4,10,25,50,100].map(v=>v*step).filter(v=>v<=upper);
  return {range:[0,Math.sqrt(upper)],tickmode:'array',tickvals:ticks.map(Math.sqrt),ticktext:ticks.map(v=>v.toLocaleString('en-US',{maximumFractionDigits:2})),gridcolor:'#e4eaed'};
 }
-function plot(rows,source,transition){const x=rows.map(r=>new Date(r[0]).toISOString());const titles=['Pollen concentration (grains/m³)','Heat sum (SILAM deg_time)','Pollen left in catkins (%)'];const traces=titles.map((name,i)=>({name,x,y:rows.map(r=>r[i+1]===null?null:(i===0?(Number.isFinite(r[1])&&r[1]>=0?Math.sqrt(r[1]):null):i===2?100*pollenFraction(r[3]):r[i+1])),type:'scatter',mode:'lines',line:{color:['#226b8a','#a45a22','#357651'][i],width:1.8},connectgaps:false,xaxis:'x'+(i?i+1:''),yaxis:'y'+(i?i+1:''),...(i===0?{customdata:rows.map(r=>r[1]),hovertemplate:'%{x|%d %b %H:%M} UTC<br>%{customdata:.4g} grains/m³<extra></extra>'}:{hovertemplate:'%{x|%d %b %H:%M} UTC<br>%{y:.4g}<extra></extra>'})}));const axis={type:'date',showgrid:true,gridcolor:'#e4eaed',tickformat:'%d %b\n%H:%M'};const layout={grid:{rows:3,columns:1,pattern:'independent',roworder:'top to bottom'},xaxis:{...axis,matches:'x3',showticklabels:false},xaxis2:{...axis,matches:'x3',showticklabels:false},xaxis3:{...axis,title:{text:'Time (UTC)'}},margin:{l:65,r:15,t:38,b:52},showlegend:false,paper_bgcolor:'#fff',plot_bgcolor:'#fff',annotations:titles.map((text,i)=>({text,x:0,xanchor:'left',y:[1,0.64,0.28][i],yanchor:'bottom',xref:'paper',yref:'paper',showarrow:false,font:{size:13}})),yaxis:pointPollenAxis(rows.map(r=>r[1])),yaxis2:{gridcolor:'#e4eaed'},yaxis3:{rangemode:'tozero',gridcolor:'#e4eaed'}};
- if(transition)layout.shapes=traces.map(({xaxis,yaxis})=>({
-  type:'line',xref:xaxis,yref:yaxis+' domain',y0:0,y1:1,
-  x0:new Date(transition).toISOString(),x1:new Date(transition).toISOString(),
-  line:{dash:'dash',color:'#87521a',width:1.5}
- }));
- renderTimeline($('chart'),traces,layout);status(`${rows.length} time steps · ${new Date(rows[0][0]).toISOString().slice(0,16).replace('T',' ')} to ${new Date(rows.at(-1)[0]).toISOString().slice(0,16).replace('T',' ')} UTC · ${source}`);}
+function plot(rows,source,comparison=null,modelName=null){
+ const titles=['Pollen concentration (grains/m³)','Heat sum (SILAM deg_time)','Pollen left in catkins (%)'];
+ const datasets=[{rows,name:modelName||'Selected model',dash:'solid'},...(comparison?[{rows:comparison,name:'Europe',dash:'dash'}]:[])];
+ const traces=datasets.flatMap(({rows:series,name,dash})=>titles.map((title,i)=>({
+  name,x:series.map(r=>new Date(r[0]).toISOString()),
+  y:series.map(r=>r[i+1]===null?null:(i===0?(Number.isFinite(r[1])&&r[1]>=0?Math.sqrt(r[1]):null):i===2?100*pollenFraction(r[3]):r[i+1])),
+  type:'scatter',mode:'lines',line:{color:['#226b8a','#a45a22','#357651'][i],width:1.8,dash},
+  legendgroup:name,showlegend:i===0,connectgaps:false,xaxis:'x'+(i?i+1:''),yaxis:'y'+(i?i+1:''),
+  ...(i===0?{customdata:series.map(r=>r[1]),hovertemplate:'%{x|%d %b %H:%M} UTC<br>%{customdata:.4g} grains/m³<extra>%{fullData.name}</extra>'}:{hovertemplate:'%{x|%d %b %H:%M} UTC<br>%{y:.4g}<extra>%{fullData.name}</extra>'})
+ })));
+ const axis={type:'date',showgrid:true,gridcolor:'#e4eaed',tickformat:'%d %b\n%H:%M'};
+ const layout={grid:{rows:3,columns:1,pattern:'independent',roworder:'top to bottom'},xaxis:{...axis,matches:'x3',showticklabels:false},xaxis2:{...axis,matches:'x3',showticklabels:false},xaxis3:{...axis,title:{text:'Time (UTC)'}},margin:{l:65,r:15,t:comparison?58:38,b:52},showlegend:!!comparison,legend:{orientation:'h',x:0,y:1.13,groupclick:'togglegroup'},paper_bgcolor:'#fff',plot_bgcolor:'#fff',annotations:titles.map((text,i)=>({text,x:0,xanchor:'left',y:[1,0.64,0.28][i],yanchor:'bottom',xref:'paper',yref:'paper',showarrow:false,font:{size:13}})),yaxis:pointPollenAxis(datasets.flatMap(d=>d.rows.map(r=>r[1]))),yaxis2:{gridcolor:'#e4eaed'},yaxis3:{rangemode:'tozero',gridcolor:'#e4eaed'}};
+ renderTimeline($('chart'),traces,layout);
+ const end=Math.max(...datasets.map(d=>d.rows.at(-1)[0]));
+ const start=Math.min(...datasets.map(d=>d.rows[0][0]));
+ status(`${new Date(start).toISOString().slice(0,16).replace('T',' ')} to ${new Date(end).toISOString().slice(0,16).replace('T',' ')} UTC · ${source}`);
+}
 const proxy='https://silam-proxy.skoldmobile.workers.dev/';
 async function read(url,signal,withRun=false){const u=new URL(proxy);u.search=new URL(url).search;const requested=new URL(url).pathname.includes('silam_europe_pollen_v6_1')?'europe':'regional';u.searchParams.set('region',requested);const r=await fetch(u,{signal,cache:'no-store',credentials:'omit'});if(requested==='europe'&&r.headers.get('X-SILAM-Region')!=='europe')throw Error('Cloudflare Worker must be updated for Europe');if(!r.ok)throw Error('Proxy HTTP '+r.status+': '+(await r.text()).slice(0,200));return withRun?{text:await r.text(),run:r.headers.get('X-SILAM-Run')}:r.text();}
 async function showForecast(id,rows,source,vars,signal,snapshot){
  const key=region,p={...point},taxon=$('taxon').value;
+ const modelName=key==='regional'?'Northern Europe':'Europe';
  const history=withHistory(rows,'pollen',key,p,taxon);
  showWeather(id,key,p,snapshot,rows.at(-1)[0]);
- const extension=key==='regional'?extendPollen(rows,p,taxon,vars,snapshot,signal)
-  .catch(e=>({note:' · Regional pollen only: '+e.message})):null;
+ const comparison=key==='regional'?(async()=>{
+  const result=snapshot?await staticRows('europe',taxon,p,signal):{rows:await livePollenCell(p,vars,signal),source:'Live Europe'};
+  return {rows:await withHistory(result.rows,'pollen','europe',p,taxon),source:result.source};
+ })().catch(e=>({warning:e.message})):null;
  const visible=await history;
  if(id!==generation)return;
- plot(visible,source);
- if(!extension)return;
- const result=await extension;
+ plot(visible,source,null,modelName);
+ if(!comparison)return;
+ const result=await comparison;
  if(id!==generation)return;
- if(result.rows)plot(visible.concat(result.rows.slice(rows.length)),source+result.note,result.transition);
- else status($('status').textContent+result.note);
+ if(result.rows)plot(visible,source+' · Europe: '+result.source,result.rows,modelName);
+ else status($('status').textContent+' · Europe unavailable: '+result.warning);
 }
 async function update(){const id=++generation;timelineZoom=null;controller?.abort();controller=new AbortController();const vars=variables(),a=query(vars.slice(0,1),12.5),b=query(vars.slice(1));$('linkA').href=a;$('linkB').href=b;$('fileA').value='';$('fileB').value='';$('location').textContent=`Selected: ${point.lat.toFixed(4)}° N, ${point.lng.toFixed(4)}° E`;clearWeather();Plotly.purge('chart');status('Retrieving hourly model output…');const timeout=setTimeout(()=>controllerForRequest.abort(),45000);const controllerForRequest=controller;
  try{
